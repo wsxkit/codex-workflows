@@ -2,6 +2,31 @@
 
 可版本化、按需复制的 Codex 规则模板库。全局规则记录跨项目的协作约定，任务模块补充实施和验证细节，项目模板用于记录目标仓库的架构、命令和开发约定。
 
+## 快速安装与初始化
+
+在仓库根目录执行以下命令。两个脚本均使用 Python 3.9 或更高版本的标准库。
+
+**macOS**
+
+```sh
+python3 scripts/install_global.py --dry-run
+python3 scripts/install_global.py
+python3 scripts/init_project.py "../My Flutter App" --template flutter-app
+```
+
+**Windows PowerShell**
+
+```powershell
+py -3 .\scripts\install_global.py --dry-run
+py -3 .\scripts\install_global.py
+py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
+```
+
+- [全局安装脚本](scripts/install_global.py) 从仓库安装全局指令和六个 Markdown 模块，优先使用 `--codex-home` 指定的目录，其次使用 `CODEX_HOME`，默认使用当前用户主目录下的 `.codex`。同目录的 `AGENTS.override.md` 含有非空白内容时，以该文件为全局指令的安装目标。[Codex 指令加载](https://learn.chatgpt.com/docs/agent-configuration/agents-md#how-codex-discovers-guidance)
+- `--dry-run` 只显示安装计划。默认安装会跳过内容相同的文件，发现有内容差异时暂停整次写入。保留个人规则时按下方手动说明合并。显式加 `--replace` 可替换差异文件，脚本会先将原件备份到 Codex home 中的独立目录并输出路径。安装后新开 Codex 会话检查加载结果。
+- [项目初始化脚本](scripts/init_project.py) 创建指定的新目录，并按模板放置 `AGENTS.md`、`.editorconfig` 和 `.gitignore`。TypeScript 示例还会放置 `apps/web/AGENTS.md`。模板中的项目名称用新目录名填写，其他占位符按实际项目填写。
+- `--template` 默认使用 `generic`，也可选择 `flutter-app`、`dotnet-wpf`、`dotnet-avalonia`、`cpp-qt`、`android-kotlin`、`typescript-monorepo` 或 `dotnet-class-library`。用 `--help` 查看用法。
+
 ## 从哪里开始
 
 | 使用场景 | 本仓库文件 | 目标位置 |
