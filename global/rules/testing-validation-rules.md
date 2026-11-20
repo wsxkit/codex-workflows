@@ -7,7 +7,9 @@ Use this module when code or project behavior changes, or when validation is req
 - Use existing repository commands and choose the smallest reliable checks that cover the change.
 - Start with targeted tests or checks; expand to type checks, lint, builds, integration tests, or broader suites when risk warrants it.
 - Add or update tests when behavior changes and an established test pattern exists.
+- Where practical, use the same focused checks before and after a bug fix or behavior-preserving refactor. For a bug fix, confirm the baseline reproduces the reported issue. For a refactor, compare the results to verify that behavior is preserved.
 - Fix failures caused by the requested change and rerun the affected checks.
+- Preserve existing assertions and the strength of existing checks when fixing failures. When the task requires a change to checks or coverage, explain the reason and impact.
 - Do not fix unrelated failures without authorization; report them separately.
 - Do not claim a check passed unless it was actually run and completed successfully.
 - Do not run tests against production systems or non-disposable data without explicit authorization.

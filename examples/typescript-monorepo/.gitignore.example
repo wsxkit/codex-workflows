@@ -1,0 +1,18 @@
+# 依赖与本地缓存
+node_modules/
+.pnpm-store/
+.eslintcache
+
+# 构建与测试产物
+dist/
+coverage/
+*.tsbuildinfo
+
+# 本地环境文件
+.env
+.env.local
+.env.*.local
+
+# 操作系统元数据
+.DS_Store
+Thumbs.db

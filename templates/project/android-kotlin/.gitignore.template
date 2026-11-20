@@ -1,0 +1,15 @@
+# Gradle、Kotlin 和模块构建产物
+.gradle/
+.kotlin/
+build/
+.cxx/
+
+# 本机 SDK 和环境配置
+local.properties
+.env
+.env.local
+.env.*.local
+
+# 操作系统生成的文件
+.DS_Store
+Thumbs.db

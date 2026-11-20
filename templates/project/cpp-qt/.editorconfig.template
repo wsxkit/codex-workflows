@@ -1,0 +1,25 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# C/C++ 源文件与头文件，以及 QML
+[*.{c,cc,cpp,cxx,h,hh,hpp,hxx,inl,qml}]
+indent_style = space
+indent_size = 4
+
+# CMake 和 qmake 构建配置
+[{CMakeLists.txt,*.cmake,*.pro,*.pri,*.prf}]
+indent_style = space
+indent_size = 4
+
+# Qt Designer 表单与 Qt 资源清单
+[*.{ui,qrc}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false

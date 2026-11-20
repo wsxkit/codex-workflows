@@ -1,0 +1,30 @@
+# Flutter 和 Dart 的缓存与产物
+# 根路径以 Flutter 应用位于仓库根目录为准。
+.dart_tool/
+/.flutter-plugins-dependencies
+/.pub-cache/
+/.pub/
+/build/
+/coverage/
+
+# 平台工具生成的本地文件
+/android/.gradle/
+/android/**/.cxx/
+/android/local.properties
+/ios/Flutter/Generated.xcconfig
+/ios/Flutter/flutter_export_environment.sh
+/ios/Flutter/ephemeral/
+/ios/Pods/
+/macos/Flutter/ephemeral/
+/macos/Pods/
+/linux/flutter/ephemeral/
+/windows/flutter/ephemeral/
+
+# 操作系统生成的文件
+.DS_Store
+Thumbs.db
+
+# 本地环境配置
+.env
+.env.local
+.env.*.local

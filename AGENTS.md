@@ -4,7 +4,7 @@
 
 - 本仓库维护 Codex 的全局规则、任务模块、项目模板和使用示例。
 - `global/AGENTS.template.md` 面向个人全局配置，`global/rules/` 保存由全局模板引用的 Markdown 模块。
-- `templates/project/` 存放可填写的项目模板，`examples/` 存放填好的项目规则示例。模板文件使用 `.template.md` 后缀，示例指令文件使用 `.example.md` 后缀。说明文档写清复制位置和目标文件名。
+- `templates/project/` 存放可填写的项目模板，`examples/` 存放项目示例。规则模板和示例指令分别使用 `.template.md` 和 `.example.md` 后缀，配置样本分别使用 `.template` 和 `.example` 后缀。说明文档写清复制位置和目标文件名。
 - README 和新增项目资料使用简体中文，路径、标识符和命令保留原文。修改全局规则和模块时沿用各文件的语言与术语。
 
 ## 修改与验证

@@ -4,9 +4,8 @@ Use this module before staging or committing changes.
 
 ## Authorization and safety
 
-- Do not stage or commit unless explicitly requested.
-- A request to commit authorizes staging only the files required for that commit.
-- Do not amend, rebase, reset, force push, create tags, push, or open or update a PR unless explicitly requested.
+- Stage changes only when the user explicitly asks to stage or commit. A commit request authorizes staging only the changes needed for that commit, even when a file also contains unrelated changes.
+- Commit, amend, rebase, reset, create tags, push (including force push), or open or update a PR only when the user explicitly authorizes the action.
 - Never discard unrelated or pre-existing user changes.
 
 ## Before committing

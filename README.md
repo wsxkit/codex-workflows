@@ -9,7 +9,22 @@
 | 配置个人全局规则 | [全局 AGENTS.md 模板](global/AGENTS.template.md) | `~/.codex/AGENTS.md` |
 | 补充按任务查阅的规则 | [六个 Markdown 模块](global/rules/) | `~/.codex/rules/` 下的同名文件 |
 | 为开发项目编写规则 | [通用项目模板](templates/project/AGENTS.template.md) | 目标仓库的 `AGENTS.md` |
-| 查看仓库级和目录级规则如何配合 | [TypeScript monorepo 示例](examples/typescript-monorepo/README.md) | 按示例说明改写后放入目标仓库 |
+| 设置项目的基础编辑格式 | [EditorConfig 模板](templates/project/.editorconfig.template) | 目标仓库的 `.editorconfig` |
+| 忽略项目的本地文件 | [Git 忽略模板](templates/project/.gitignore.template) | 目标仓库的 `.gitignore` |
+| 为 TypeScript 工作区记录编译配置、包级检查和目录规则 | [TypeScript monorepo 示例](examples/typescript-monorepo/README.md) | 目标仓库的 `AGENTS.md` 与 Web 应用目录的 `AGENTS.md` |
+| 为 C#/.NET 类库记录构建 SDK、目标框架和验证命令 | [C#/.NET 类库与测试项目示例](examples/dotnet-class-library/README.md) | 目标仓库的 `AGENTS.md` |
+
+## 技术栈项目规则模板
+
+每个技术栈目录都提供项目规则、编辑格式和 Git 忽略规则三份样本。将项目规则复制为目标仓库的 `AGENTS.md`，并填入实际的路径、工具链和检查任务。
+
+| 模板 | 适用场景 | 配置样本 |
+| --- | --- | --- |
+| [Flutter App](templates/project/flutter-app/AGENTS.template.md) | Flutter SDK、应用平台、Widget 生命周期与测试 | [.editorconfig](templates/project/flutter-app/.editorconfig.template) · [.gitignore](templates/project/flutter-app/.gitignore.template) |
+| [C# WPF](templates/project/dotnet-wpf/AGENTS.template.md) | Windows 桌面应用、XAML 绑定、UI 线程与运行验证 | [.editorconfig](templates/project/dotnet-wpf/.editorconfig.template) · [.gitignore](templates/project/dotnet-wpf/.gitignore.template) |
+| [C# Avalonia](templates/project/dotnet-avalonia/AGENTS.template.md) | Avalonia 桌面应用、AXAML 与受影响平台的验证 | [.editorconfig](templates/project/dotnet-avalonia/.editorconfig.template) · [.gitignore](templates/project/dotnet-avalonia/.gitignore.template) |
+| [C++ Qt](templates/project/cpp-qt/AGENTS.template.md) | Qt Widgets 或 Qt Quick、构建工具链与运行验证 | [.editorconfig](templates/project/cpp-qt/.editorconfig.template) · [.gitignore](templates/project/cpp-qt/.gitignore.template) |
+| [Android Kotlin](templates/project/android-kotlin/AGENTS.template.md) | Gradle、Android SDK、构建变体与设备验证 | [.editorconfig](templates/project/android-kotlin/.editorconfig.template) · [.gitignore](templates/project/android-kotlin/.gitignore.template) |
 
 ## 配置全局规则
 
@@ -22,8 +37,9 @@
 
 ## 接入开发项目
 
-1. 复制通用项目模板到目标仓库根目录，保存为 `AGENTS.md`。目标仓库已有规则时，将适用内容合并进去。
-2. 根据实际目录、脚本和 CI 配置填写占位项，写明每条命令的运行目录和适用范围。
-3. 子目录有独立约定时，在该目录添加 `AGENTS.md`，记录局部差异。为该目录启动 Codex 会话并确认目录指导已加载。
+1. 复制所选项目模板到目标仓库根目录，保存为 `AGENTS.md`。目标位置已有规则时，将适用内容合并到实际生效的文件。同目录的非空 `AGENTS.override.md` 优先。
+2. 从项目配置和 CI 核对工具链版本与支持目标，再根据实际目录和脚本填写占位项，写明每条命令的运行目录和适用范围。
+3. 子目录有独立约定时，将局部差异写入该目录生效的规则文件，或新建 `AGENTS.md`。为该目录启动 Codex 会话并确认目录指导已加载。
+4. 从所选技术栈目录按需复制 `.editorconfig.template` 和 `.gitignore.template` 到目标仓库根目录，分别保存为 `.editorconfig` 和 `.gitignore`。也可使用通用配置样本。已有同名文件时，按项目实际的格式化规则和构建输出合并设置与忽略项。如果应用在子目录，按实际位置调整带前导 `/` 的忽略路径。
 
-本仓库使用 `.template.md` 和 `.example.md` 后缀保存样本，复制到目标位置后再使用 `AGENTS.md` 文件名。仓库根目录的 [AGENTS.md](AGENTS.md) 用于维护 Codex Workflows 本身。
+本仓库的规则样本使用 `.template.md` 或 `.example.md` 后缀，配置样本使用 `.template` 或 `.example` 后缀。仓库根目录的 [AGENTS.md](AGENTS.md) 用于维护 Codex Workflows 本身。

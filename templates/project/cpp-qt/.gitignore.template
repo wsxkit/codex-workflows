@@ -1,0 +1,20 @@
+# 仓库根目录下的独立构建目录，按项目预设调整
+/build/
+/build-cmake/
+/build-qmake/
+
+# CMake 用户预设与 Qt Creator 本地项目设置
+CMakeUserPresets.json
+CMakeLists.txt.user
+CMakeLists.txt.user.*
+*.pro.user
+*.pro.user.*
+
+# 操作系统生成的文件
+.DS_Store
+Thumbs.db
+
+# 本地环境配置
+.env
+.env.local
+.env.*.local
