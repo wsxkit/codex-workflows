@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> 使用本示例前，按实际工作区替换规则中的包名 `@demo/web` 和 `@demo/ui`，调整目录和验证命令，并同步更新 Web 目录规则 `apps/web/AGENTS.md` 中的对应约定。
+
 ## 项目概况
 
 工作区使用 TypeScript 和 pnpm workspace 开发 Web 应用与共享 UI 库。

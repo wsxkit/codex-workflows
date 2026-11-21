@@ -13,7 +13,13 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
+
+if sys.platform == "win32" or TYPE_CHECKING:
+    if __package__:
+        from ._windows_acl import DaclSnapshot, copy_dacl, read_dacl
+    else:
+        from _windows_acl import DaclSnapshot, copy_dacl, read_dacl
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "global"
@@ -26,6 +32,7 @@ COPYFILE_NOFOLLOW = (1 << 18) | (1 << 19)
 class FileSnapshot:
     content: bytes
     version: tuple[int, ...]
+    dacl: Optional["DaclSnapshot"] = None
 
 
 @dataclass(frozen=True)
@@ -34,17 +41,32 @@ class RuleFile:
     desired: bytes
     existing: Optional[FileSnapshot]
 
+    def matches(self, snapshot: Optional[FileSnapshot]) -> bool:
+        return (
+            snapshot is not None
+            and snapshot.content.replace(b"\r\n", b"\n") == self.desired.replace(b"\r\n", b"\n")
+        )
+
+
+@dataclass(frozen=True)
+class RuleBackup:
+    path: Path
+    snapshot: FileSnapshot
+
 
 @dataclass
 class WriteAttempt:
     rule: RuleFile
-    backup: Optional[Path] = None
-    installed: Optional[os.stat_result] = None
-    complete: bool = False
+    backup: Optional[RuleBackup] = None
+    staged: Optional[FileSnapshot] = None
+    published: Optional[FileSnapshot] = None
 
 
 def file_version(info: os.stat_result) -> tuple[int, ...]:
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return (
+        info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+        getattr(info, "st_flags", 0), info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    )
 
 
 def read_existing(path: Path) -> Optional[FileSnapshot]:
@@ -55,10 +77,13 @@ def read_existing(path: Path) -> Optional[FileSnapshot]:
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"规则路径须为普通文件：{path}")
     version = file_version(info)
+    dacl = read_dacl(path) if sys.platform == "win32" else None
     content = path.read_bytes()
+    if sys.platform == "win32" and read_dacl(path) != dacl:
+        raise ValueError(f"文件权限在读取期间发生变化：{path}")
     if file_version(path.lstat()) != version:
         raise ValueError(f"文件在读取期间发生变化：{path}")
-    return FileSnapshot(content, version)
+    return FileSnapshot(content, version, dacl)
 
 
 def check_rule_directory(home: Path) -> None:
@@ -107,7 +132,16 @@ def check_snapshot(rule: RuleFile) -> None:
         raise ValueError(f"文件在安装期间发生变化：{rule.path}")
 
 
+def check_backup(backup: RuleBackup) -> None:
+    if read_existing(backup.path) != backup.snapshot:
+        raise ValueError(f"规则备份在安装期间发生变化：{backup.path}")
+
+
 def copy_metadata(source: Path, destination: Path) -> None:
+    if sys.platform == "win32":
+        shutil.copystat(source, destination)
+        copy_dacl(source, destination)
+        return
     if sys.platform != "darwin":
         shutil.copystat(source, destination)
         return
@@ -134,57 +168,94 @@ def copy_metadata(source: Path, destination: Path) -> None:
         raise ValueError(f"无法保留文件属性：{source}")
 
 
+def write_candidate(path: Path, content: bytes, metadata: Optional[Path]) -> None:
+    with path.open("xb") as file:
+        if metadata is not None and sys.platform == "win32":
+            # 先验证备份或恢复副本的访问权限，再通过已打开的句柄写入内容。
+            copy_dacl(metadata, path)
+        if file.write(content) != len(content):
+            raise OSError(f"规则文件未写完整：{path}")
+    if metadata is not None:
+        copy_metadata(metadata, path)
+
+
 @contextmanager
-def staged_rule(path: Path, content: bytes, metadata: Path):
+def staged_rule(path: Path, content: bytes, metadata: Optional[Path]):
     with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as directory:
         temporary = Path(directory) / path.name
-        temporary.write_bytes(content)
-        copy_metadata(metadata, temporary)
+        write_candidate(temporary, content, metadata)
         yield temporary
+
+
+def publish_new(temporary: Path, destination: Path) -> None:
+    if sys.platform == "win32":
+        temporary.rename(destination)
+    else:
+        os.link(temporary, destination)
 
 
 def write_rule(attempt: WriteAttempt) -> None:
     rule = attempt.rule
+    backup = attempt.backup
     check_snapshot(rule)
-    if attempt.backup is None:
-        with rule.path.open("xb") as file:
-            attempt.installed = os.fstat(file.fileno())
-            if file.write(rule.desired) != len(rule.desired):
-                raise OSError(f"规则文件未写完整：{rule.path}")
-    else:
-        with staged_rule(rule.path, rule.desired, attempt.backup) as temporary:
-            check_snapshot(rule)
-            # 先记下待发布文件的身份，替换完成后立即中断也能识别本轮写入。
-            attempt.installed = temporary.lstat()
+    if backup is not None:
+        check_backup(backup)
+    with staged_rule(rule.path, rule.desired, backup.path if backup is not None else None) as temporary:
+        # 先登记写好的候选文件，发布完成后立即中断也能回滚。
+        attempt.staged = read_existing(temporary)
+        if attempt.staged is None or not attempt.staged.version[1] or attempt.staged.content != rule.desired:
+            raise OSError(f"无法确认候选文件身份：{temporary}")
+        if backup is not None:
+            check_backup(backup)
+        check_snapshot(rule)
+        if backup is None:
+            publish_new(temporary, rule.path)
+        else:
             temporary.replace(rule.path)
-    attempt.complete = True
+    attempt.published = current_installation(attempt)
+    if attempt.published is None:
+        raise ValueError(f"发布后无法确认规则文件：{rule.path}")
 
 
 def current_installation(attempt: WriteAttempt) -> Optional[FileSnapshot]:
     path = attempt.rule.path
     current = read_existing(path)
-    installed = attempt.installed
+    staged = attempt.staged
     if current is None or current == attempt.rule.existing:
         return None
-    if installed is None or not installed.st_ino or current.version[:2] != (installed.st_dev, installed.st_ino):
+    if staged is None or current.version[:2] != staged.version[:2]:
         raise ValueError(f"无法确认文件仍为本次安装所写入：{path}")
-    desired = attempt.rule.desired
-    incomplete_creation = not attempt.complete and attempt.backup is None
-    if current.content != desired and not (incomplete_creation and desired.startswith(current.content)):
+    # 发布和删除临时硬链接会更新 ctime。完成发布后使用包含 ctime 的完整快照。
+    if attempt.published is not None:
+        unchanged = current == attempt.published
+    else:
+        unchanged = (current.version[:-1], current.content, current.dacl) == (
+            staged.version[:-1], staged.content, staged.dacl
+        )
+    if not unchanged:
         raise ValueError(f"文件已再次变化：{path}")
     return current
 
 
 def rollback_rule(attempt: WriteAttempt) -> None:
-    if attempt.installed is None or current_installation(attempt) is None:
+    if attempt.staged is None:
+        return
+    current = current_installation(attempt)
+    if current is None:
         return
     path = attempt.rule.path
-    if attempt.backup is None:
+    backup = attempt.backup
+    if backup is None:
+        if read_existing(path) != current:
+            raise ValueError(f"文件在恢复期间发生变化：{path}")
         path.unlink()
     else:
-        with staged_rule(path, attempt.backup.read_bytes(), attempt.backup) as temporary:
-            if current_installation(attempt) is not None:
-                temporary.replace(path)
+        check_backup(backup)
+        with staged_rule(path, backup.snapshot.content, backup.path) as temporary:
+            check_backup(backup)
+            if read_existing(path) != current:
+                raise ValueError(f"文件在恢复期间发生变化：{path}")
+            temporary.replace(path)
 
 
 def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> None:
@@ -205,10 +276,12 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
             check_snapshot(rule)
             destination = backup / rule.path.relative_to(home)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(rule.existing.content)
-            copy_metadata(rule.path, destination)
+            write_candidate(destination, rule.existing.content, rule.path)
+            snapshot = read_existing(destination)
+            if snapshot is None or (snapshot.content, snapshot.dacl) != (rule.existing.content, rule.existing.dacl):
+                raise ValueError(f"无法确认规则备份：{destination}")
             check_snapshot(rule)
-            attempt.backup = destination
+            attempt.backup = RuleBackup(destination, snapshot)
         print(f"备份目录：{backup}")
 
     try:
@@ -217,7 +290,7 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
             write_rule(attempt)
         for rule in files:
             current = read_existing(rule.path)
-            if current is None or current.content != rule.desired:
+            if not rule.matches(current):
                 raise ValueError(f"安装后无法确认规则内容：{rule.path}")
         check_entry(home, entry)
     except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
@@ -245,7 +318,7 @@ def main() -> int:
         conflicts = []
         print(f"Codex home：{home}")
         for rule in files:
-            if rule.existing is not None and rule.existing.content == rule.desired:
+            if rule.matches(rule.existing):
                 status = "已一致"
             else:
                 changes.append(rule)
