@@ -4,8 +4,9 @@
 build/
 .cxx/
 
-# 本机 SDK 和环境配置
+# 本机 SDK、环境和签名配置
 local.properties
+/keystore.properties
 .env
 .env.local
 .env.*.local

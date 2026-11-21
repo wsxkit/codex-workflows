@@ -24,7 +24,8 @@
 .DS_Store
 Thumbs.db
 
-# 本地环境配置
+# 本地环境与签名配置
+/android/key.properties
 .env
 .env.local
 .env.*.local

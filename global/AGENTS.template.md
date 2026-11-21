@@ -106,6 +106,8 @@ Keep explicitly requested content and information needed to complete the task, u
 - When delivering code changes, summarize: **what changed**, **what was verified**, and **any important caveats**. Do not repeat a long explanation of every file.
 - Include the commit hash if the user requested a commit and one was created.
 - Before relying on an API, command, configuration setting, or file detail, check it against the relevant code, project configuration, or official documentation. State any material assumptions you could not verify. Ask for clarification only when necessary to proceed safely.
+- When the user's confirmation or decision is needed, prefer an interactive question with a few distinct clickable choices and a free-text answer. Put the recommended option first and preselect it when supported. If interactive choices are unavailable, offer numbered options and accept either a number or a free-text reply.
+- Wait for the user's submitted answer when confirmation is required. Treat preselection as a suggestion until the user responds. Use the applicable approval flow for tool and permission requests.
 - The brevity rules for **UI text** must not suppress essential technical analysis, design rationale, or error explanations requested by the user.
 
 ## 7. Exceptions

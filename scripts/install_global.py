@@ -2,6 +2,8 @@
 """将本仓库的全局规则安装到 Codex home。"""
 
 import argparse
+from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -14,107 +16,209 @@ from typing import Optional
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "global"
+MODULE_REFERENCE = re.compile(r"^[ \t]*\|[^\r\n]*\|[ \t]*`([a-z0-9-]+-rules\.md)`[ \t]*\|[ \t]*\r?$", re.M)
+COPYFILE_METADATA = (1 << 0) | (1 << 1) | (1 << 2)
+COPYFILE_NOFOLLOW = (1 << 18) | (1 << 19)
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    content: bytes
+    version: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class RuleFile:
     path: Path
     desired: bytes
-    existing: Optional[bytes]
+    existing: Optional[FileSnapshot]
 
 
-def read_existing(path: Path) -> Optional[bytes]:
+@dataclass
+class WriteAttempt:
+    rule: RuleFile
+    backup: Optional[Path] = None
+    installed: Optional[os.stat_result] = None
+    complete: bool = False
+
+
+def file_version(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def read_existing(path: Path) -> Optional[FileSnapshot]:
     try:
-        mode = path.lstat().st_mode
+        info = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(mode):
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"规则路径须为普通文件：{path}")
-    return path.read_bytes()
+    version = file_version(info)
+    content = path.read_bytes()
+    if file_version(path.lstat()) != version:
+        raise ValueError(f"文件在读取期间发生变化：{path}")
+    return FileSnapshot(content, version)
 
 
-def plan_install(home: Path) -> list[RuleFile]:
+def check_rule_directory(home: Path) -> None:
     rules = home / "rules"
-    if home.exists() and not home.is_dir():
+    if home.resolve() != home or (home.exists() and not home.is_dir()):
         raise ValueError(f"Codex home 须为目录：{home}")
     if rules.is_symlink() or rules.resolve() != rules or (rules.exists() and not rules.is_dir()):
         raise ValueError(f"规则目录须为 Codex home 内的普通目录：{rules}")
 
+
+def effective_entry(home: Path) -> tuple[Path, Optional[FileSnapshot]]:
+    override = home / "AGENTS.override.md"
+    existing = read_existing(override)
+    if existing and existing.content.decode("utf-8", errors="replace").strip():
+        return override, existing
+    target = home / "AGENTS.md"
+    return target, read_existing(target)
+
+
+def plan_install(home: Path) -> list[RuleFile]:
+    check_rule_directory(home)
+    target, existing = effective_entry(home)
     template = (SOURCE / "AGENTS.template.md").read_bytes()
-    modules = re.findall(r"^\|[^|]+\| `([a-z0-9-]+-rules\.md)` \|\r?$", template.decode("utf-8"), re.M)
-    if not modules or len(modules) != len(set(modules)):
-        raise ValueError("全局模板的任务模块列表缺失或重复。")
+    modules = MODULE_REFERENCE.findall(template.decode("utf-8"))
+    sources = {file.name: file for file in (SOURCE / "rules").glob("*-rules.md")}
+    if not modules or len(modules) != len(set(modules)) or set(modules) != sources.keys():
+        raise ValueError("全局模板引用的任务模块与仓库模块文件不一致。")
 
     files = []
     for module in modules:
-        target = rules / module
-        files.append(RuleFile(target, (SOURCE / "rules" / module).read_bytes(), read_existing(target)))
-
-    override = home / "AGENTS.override.md"
-    override_content = read_existing(override)
-    if override_content and override_content.decode("utf-8", errors="replace").strip():
-        files.append(RuleFile(override, template, override_content))
-    else:
-        target = home / "AGENTS.md"
-        files.append(RuleFile(target, template, read_existing(target)))
+        destination = home / "rules" / module
+        files.append(RuleFile(destination, sources[module].read_bytes(), read_existing(destination)))
+    files.append(RuleFile(target, template, existing))
     return files
 
 
-def write_rule(path: Path, content: bytes, expected: Optional[bytes]) -> None:
-    if read_existing(path) != expected:
-        raise ValueError(f"文件在安装期间发生变化：{path}")
-    if expected is None:
-        created = False
-        try:
-            with path.open("xb") as file:
-                created = True
-                file.write(content)
-        except (OSError, KeyboardInterrupt):
-            if created:
-                path.unlink(missing_ok=True)
-            raise
+def check_entry(home: Path, expected: Path) -> None:
+    check_rule_directory(home)
+    actual, _ = effective_entry(home)
+    if actual != expected:
+        raise ValueError("全局规则生效入口在安装期间发生变化，请重新预览。")
+
+
+def check_snapshot(rule: RuleFile) -> None:
+    if read_existing(rule.path) != rule.existing:
+        raise ValueError(f"文件在安装期间发生变化：{rule.path}")
+
+
+def copy_metadata(source: Path, destination: Path) -> None:
+    if sys.platform != "darwin":
+        shutil.copystat(source, destination)
         return
 
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as file:
-            temporary = Path(file.name)
-            file.write(content)
-        shutil.copymode(path, temporary)
-        if read_existing(path) != expected:
-            raise ValueError(f"文件在安装期间发生变化：{path}")
-        temporary.replace(path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    # macOS 的 copyfile(3) 可在保留目的文件内容的同时复制 ACL 和扩展属性。
+    copyfile = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).copyfile
+    copyfile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32)
+    copyfile.restype = ctypes.c_int
+    flags = COPYFILE_METADATA | COPYFILE_NOFOLLOW
+    if copyfile(os.fsencode(source), os.fsencode(destination), None, flags) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"复制文件属性失败：{os.strerror(error)}", str(source))
+    original = source.stat()
+    copied = destination.stat()
+    if (original.st_mode, original.st_uid, original.st_gid, original.st_flags) != (
+        copied.st_mode, copied.st_uid, copied.st_gid, copied.st_flags
+    ):
+        raise ValueError(f"无法保留文件属性：{source}")
 
 
-def apply_plan(home: Path, files: list[RuleFile]) -> None:
-    (home / "rules").mkdir(parents=True, exist_ok=True)
-    replacements = [(rule.path, rule.existing) for rule in files if rule.existing is not None]
-    if replacements:
+@contextmanager
+def staged_rule(path: Path, content: bytes, metadata: Path):
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as directory:
+        temporary = Path(directory) / path.name
+        temporary.write_bytes(content)
+        copy_metadata(metadata, temporary)
+        yield temporary
+
+
+def write_rule(attempt: WriteAttempt) -> None:
+    rule = attempt.rule
+    check_snapshot(rule)
+    if attempt.backup is None:
+        with rule.path.open("xb") as file:
+            attempt.installed = os.fstat(file.fileno())
+            if file.write(rule.desired) != len(rule.desired):
+                raise OSError(f"规则文件未写完整：{rule.path}")
+    else:
+        with staged_rule(rule.path, rule.desired, attempt.backup) as temporary:
+            check_snapshot(rule)
+            # 先记下待发布文件的身份，替换完成后立即中断也能识别本轮写入。
+            attempt.installed = temporary.lstat()
+            temporary.replace(rule.path)
+    attempt.complete = True
+
+
+def current_installation(attempt: WriteAttempt) -> Optional[FileSnapshot]:
+    path = attempt.rule.path
+    current = read_existing(path)
+    installed = attempt.installed
+    if current is None or current == attempt.rule.existing:
+        return None
+    if installed is None or not installed.st_ino or current.version[:2] != (installed.st_dev, installed.st_ino):
+        raise ValueError(f"无法确认文件仍为本次安装所写入：{path}")
+    desired = attempt.rule.desired
+    incomplete_creation = not attempt.complete and attempt.backup is None
+    if current.content != desired and not (incomplete_creation and desired.startswith(current.content)):
+        raise ValueError(f"文件已再次变化：{path}")
+    return current
+
+
+def rollback_rule(attempt: WriteAttempt) -> None:
+    if attempt.installed is None or current_installation(attempt) is None:
+        return
+    path = attempt.rule.path
+    if attempt.backup is None:
+        path.unlink()
+    else:
+        with staged_rule(path, attempt.backup.read_bytes(), attempt.backup) as temporary:
+            if current_installation(attempt) is not None:
+                temporary.replace(path)
+
+
+def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> None:
+    entry = files[-1].path
+    check_entry(home, entry)
+    attempts = [WriteAttempt(rule) for rule in changes]
+    for rule in files:
+        check_snapshot(rule)
+    if changes:
+        (home / "rules").mkdir(parents=True, exist_ok=True)
+
+    if any(rule.existing is not None for rule in changes):
         backup = Path(tempfile.mkdtemp(prefix="codex-workflows-backup-", dir=home))
-        for target, content in replacements:
-            destination = backup / target.relative_to(home)
+        for attempt in attempts:
+            rule = attempt.rule
+            if rule.existing is None:
+                continue
+            check_snapshot(rule)
+            destination = backup / rule.path.relative_to(home)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(content)
+            destination.write_bytes(rule.existing.content)
+            copy_metadata(rule.path, destination)
+            check_snapshot(rule)
+            attempt.backup = destination
         print(f"备份目录：{backup}")
 
-    applied = []
     try:
+        for attempt in attempts:
+            check_entry(home, entry)
+            write_rule(attempt)
         for rule in files:
-            write_rule(rule.path, rule.desired, rule.existing)
-            applied.append(rule)
-    except (OSError, ValueError, KeyboardInterrupt):
-        for rule in reversed(applied):
+            current = read_existing(rule.path)
+            if current is None or current.content != rule.desired:
+                raise ValueError(f"安装后无法确认规则内容：{rule.path}")
+        check_entry(home, entry)
+    except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
+        for attempt in reversed(attempts):
             try:
-                if read_existing(rule.path) != rule.desired:
-                    raise ValueError(f"文件已再次变化：{rule.path}")
-                if rule.existing is None:
-                    rule.path.unlink()
-                else:
-                    write_rule(rule.path, rule.existing, rule.desired)
-            except (OSError, ValueError) as error:
+                check_rule_directory(home)
+                rollback_rule(attempt)
+            except (OSError, ValueError, RuntimeError) as error:
                 print(f"恢复失败：{error}", file=sys.stderr)
         raise
 
@@ -134,7 +238,7 @@ def main() -> int:
         conflicts = []
         print(f"Codex home：{home}")
         for rule in files:
-            if rule.existing == rule.desired:
+            if rule.existing is not None and rule.existing.content == rule.desired:
                 status = "已一致"
             else:
                 changes.append(rule)
@@ -152,8 +256,8 @@ def main() -> int:
         if conflicts:
             print("安装已暂停。请先合并现有规则，或明确使用 --replace 备份并替换。", file=sys.stderr)
             return 1
+        apply_plan(home, files, changes)
         if changes:
-            apply_plan(home, changes)
             print(f"已安装 {len(changes)} 个规则文件。")
         return 0
     except (OSError, ValueError, RuntimeError) as error:

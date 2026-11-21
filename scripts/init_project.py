@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 
 import argparse
+import os
 from pathlib import Path
 import sys
+from typing import Optional
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -38,33 +40,67 @@ def read_template(template: str, project_name: str) -> list[tuple[Path, bytes]]:
     return files
 
 
+def matches_created_path(path: Path, identities: dict[Path, Optional[os.stat_result]]) -> bool:
+    for created_path in (path, *path.parents):
+        if created_path not in identities:
+            break
+        identity = identities[created_path]
+        current = created_path.lstat()
+        if identity is None or identity.st_ino == 0 or not os.path.samestat(identity, current):
+            return False
+    return True
+
+
 def create_project(destination: Path, files: list[tuple[Path, bytes]]) -> None:
     destination.mkdir(parents=True)
-    created_directories = [destination]
-    created_files = []
+    identities: dict[Path, Optional[os.stat_result]] = {destination: None}
+    expected_contents = {}
+    incomplete_file = None
 
     try:
+        identities[destination] = destination.lstat()
         for relative_path, content in files:
             for parent in reversed(relative_path.parents):
                 directory = destination / parent
-                if directory not in created_directories:
+                if directory not in identities:
                     directory.mkdir()
-                    created_directories.append(directory)
+                    identities[directory] = None
+                    identities[directory] = directory.lstat()
             path = destination / relative_path
             with path.open("xb") as output:
-                created_files.append(path)
-                output.write(content)
+                identities[path] = None
+                expected_contents[path] = content
+                incomplete_file = path
+                identities[path] = os.fstat(output.fileno())
+                if output.write(content) != len(content):
+                    raise OSError(f"未能完整写入 {path}。")
+            incomplete_file = None
     except (OSError, KeyboardInterrupt) as failure:
-        # 只清理本次创建的路径。保留后来出现的文件和已有父目录。
         cleanup_failures = []
-        for paths, remove in ((created_files, Path.unlink), (created_directories, Path.rmdir)):
-            for path in reversed(paths):
-                try:
-                    remove(path)
-                except FileNotFoundError:
-                    pass
-                except OSError:
+        for path in reversed(identities):
+            try:
+                if not matches_created_path(path, identities):
                     cleanup_failures.append(str(path))
+                    continue
+                if path not in expected_contents:
+                    path.rmdir()
+                    continue
+
+                actual = path.read_bytes()
+                expected = expected_contents[path]
+                # 失败时当前文件可能只写入了模板内容的前缀。
+                if path == incomplete_file:
+                    matches_content = expected.startswith(actual)
+                else:
+                    matches_content = actual == expected
+                if matches_content and matches_created_path(path, identities):
+                    path.unlink()
+                else:
+                    cleanup_failures.append(str(path))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                cleanup_failures.append(str(path))
         if cleanup_failures:
             remaining = "、".join(cleanup_failures)
             raise OSError(f"{failure}。未能清理 {remaining}。") from failure

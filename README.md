@@ -54,7 +54,7 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 ## 配置全局规则
 
 1. 找到 Codex home。默认是 `~/.codex`，设置了 `CODEX_HOME` 时使用该目录。
-2. 将全局模板保存为 Codex home 下的 `AGENTS.md`。已有文件时按段合并，保留仍适用的个人约定。若同目录有非空的 `AGENTS.override.md`，Codex 会优先使用它。
+2. 在 Codex home 中选择实际生效的规则文件。`AGENTS.override.md` 含有非空白内容时使用该文件，其余情况使用 `AGENTS.md`。目标文件已存在时按段合并，保留仍适用的个人约定。目标文件不存在时将模板保存为 `AGENTS.md`。
 3. 将需要的 Markdown 模块复制到 Codex home 下的 `rules/`，保留文件名。同名文件已有自定义内容时先比较，再合并。
 4. 启动新的 Codex 会话，确认全局指导和相关项目指导已生效。可选一项实际任务，请 Codex 说明会查阅哪个模块。
 
