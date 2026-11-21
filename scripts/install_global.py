@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from typing import Optional
@@ -110,6 +111,12 @@ def copy_metadata(source: Path, destination: Path) -> None:
     if sys.platform != "darwin":
         shutil.copystat(source, destination)
         return
+
+    # 原件没有 ACL 时，copyfile 会保留新文件从父目录继承的 ACL。
+    try:
+        subprocess.run(["/bin/chmod", "-N", str(destination)], check=True, capture_output=True)
+    except subprocess.CalledProcessError as error:
+        raise OSError(f"无法清除新文件继承的访问控制：{destination}") from error
 
     # macOS 的 copyfile(3) 可在保留目的文件内容的同时复制 ACL 和扩展属性。
     copyfile = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).copyfile

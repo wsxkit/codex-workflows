@@ -124,6 +124,32 @@ class RuleScriptsTests(unittest.TestCase):
                 value = subprocess.check_output(["/usr/bin/xattr", "-p", attribute, str(path)])
                 self.assertEqual(value.strip(), b"test value")
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS file metadata")
+    def test_macos_replacement_and_backup_exclude_extra_inherited_acl(self):
+        self.home.mkdir()
+        agents = self.home / "AGENTS.md"
+        agents.write_bytes(b"local rules")
+        agents.chmod(0o400)
+        subprocess.run(["/bin/chmod", "+a", "user:nobody allow read,file_inherit,directory_inherit",
+                        str(self.home)], check=True)
+
+        def acl_entries(path):
+            return subprocess.check_output(["/bin/ls", "-led", str(path)]).splitlines()[1:]
+
+        original_acl = acl_entries(agents)
+        self.assertEqual(original_acl, [])
+        probe = self.home / "inheritance-probe"
+        probe.touch()
+        self.assertTrue(acl_entries(probe))
+        probe.unlink()
+        files = install_global.plan_install(self.home)
+        with redirect_stdout(io.StringIO()):
+            install_global.apply_plan(self.home, files, files)
+
+        backup, = self.home.glob("codex-workflows-backup-*/AGENTS.md")
+        self.assertEqual(acl_entries(agents), original_acl)
+        self.assertEqual(acl_entries(backup), original_acl)
+
     def test_plan_accepts_spaced_module_rows_and_rejects_missing_module(self):
         source = self.workspace / "global"
         rules = source / "rules"
