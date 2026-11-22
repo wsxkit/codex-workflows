@@ -24,9 +24,9 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 
 - [全局安装脚本](scripts/install_global.py) 从仓库安装全局指令和六个 Markdown 模块，优先使用 `--codex-home` 指定的目录，其次使用 `CODEX_HOME`，默认使用当前用户主目录下的 `.codex`。同目录的 `AGENTS.override.md` 含有非空白内容时，以该文件为全局指令的安装目标。[Codex 指令加载](https://learn.chatgpt.com/docs/agent-configuration/agents-md#how-codex-discovers-guidance)
 - `--dry-run` 只显示安装计划。默认安装会跳过内容相同的文件（LF 和 CRLF 视为相同），发现有内容差异时暂停整次写入。保留个人规则时按下方手动说明合并。显式加 `--replace` 可替换差异文件，脚本会先将原始字节备份到 Codex home 中的独立目录并输出路径。Windows 会核对备份和替换文件的所有者及 DACL，无法保留时中止。安装后新开 Codex 会话检查加载结果。
-- [项目初始化脚本](scripts/init_project.py) 创建指定的新目录，并按模板放置 `AGENTS.md`、`.editorconfig` 和 `.gitignore`。TypeScript 示例还会放置 `apps/web/AGENTS.md`。模板中的项目名称用新目录名填写，其他占位符按实际项目填写。
+- [项目初始化脚本](scripts/init_project.py) 创建指定的新目录，并按模板放置 `AGENTS.md`、`.editorconfig` 和 `.gitignore`。`typescript-monorepo` 模板还会放置 `apps/web/AGENTS.md`。模板中的项目名称用新目录名填写，其他占位符按实际项目填写。
 - `--template` 默认使用 `generic`，也可选择 `flutter-app`、`dotnet-wpf`、`dotnet-avalonia`、`cpp-qt`、`android-kotlin`、`typescript-monorepo` 或 `dotnet-class-library`。用 `--help` 查看用法。
-- 选择 TypeScript 或 .NET 示例时，生成的规则包含演示用的包名、解决方案、目录和命令。先按实际项目改写这些内容，再使用项目规则。
+- 使用 `typescript-monorepo` 或 `dotnet-class-library` 模板生成的规则含有演示用的包名或解决方案，以及目录和命令。先按实际项目改写这些内容，再使用项目规则。
 
 ## 从哪里开始
 
@@ -34,23 +34,23 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 | --- | --- | --- |
 | 配置个人全局规则 | [全局 AGENTS.md 模板](global/AGENTS.template.md) | `~/.codex/AGENTS.md` |
 | 补充按任务查阅的规则 | [六个 Markdown 模块](global/rules/) | `~/.codex/rules/` 下的同名文件 |
-| 为开发项目编写规则 | [通用项目模板](templates/project/AGENTS.template.md) | 目标仓库的 `AGENTS.md` |
-| 设置项目的基础编辑格式 | [EditorConfig 模板](templates/project/.editorconfig.template) | 目标仓库的 `.editorconfig` |
-| 忽略项目的本地文件 | [Git 忽略模板](templates/project/.gitignore.template) | 目标仓库的 `.gitignore` |
-| 为 TypeScript 工作区记录编译配置、包级检查和目录规则 | [TypeScript monorepo 示例](examples/typescript-monorepo/README.md) | 目标仓库的 `AGENTS.md` 与 Web 应用目录的 `AGENTS.md` |
-| 为 C#/.NET 类库记录构建 SDK、目标框架和验证命令 | [C#/.NET 类库与测试项目示例](examples/dotnet-class-library/README.md) | 目标仓库的 `AGENTS.md` |
+| 为开发项目编写规则 | [通用项目模板](templates/AGENTS.template.md) | 目标仓库的 `AGENTS.md` |
+| 设置项目的基础编辑格式 | [EditorConfig 模板](templates/.editorconfig.template) | 目标仓库的 `.editorconfig` |
+| 忽略项目的本地文件 | [Git 忽略模板](templates/.gitignore.template) | 目标仓库的 `.gitignore` |
 
 ## 技术栈项目规则模板
 
-每个技术栈目录都提供项目规则、编辑格式和 Git 忽略规则三份样本。将项目规则复制为目标仓库的 `AGENTS.md`，并填入实际的路径、工具链和检查任务。
+每个技术栈模板都提供项目规则、编辑格式和 Git 忽略规则。按目标仓库实际的路径、工具链和检查任务填写或改写项目规则。
 
 | 模板 | 适用场景 | 配置样本 |
 | --- | --- | --- |
-| [Flutter App](templates/project/flutter-app/AGENTS.template.md) | Flutter SDK、应用平台、Widget 生命周期与测试 | [.editorconfig](templates/project/flutter-app/.editorconfig.template) · [.gitignore](templates/project/flutter-app/.gitignore.template) |
-| [C# WPF](templates/project/dotnet-wpf/AGENTS.template.md) | Windows 桌面应用、XAML 绑定、UI 线程与运行验证 | [.editorconfig](templates/project/dotnet-wpf/.editorconfig.template) · [.gitignore](templates/project/dotnet-wpf/.gitignore.template) |
-| [C# Avalonia](templates/project/dotnet-avalonia/AGENTS.template.md) | Avalonia 桌面应用、AXAML 与受影响平台的验证 | [.editorconfig](templates/project/dotnet-avalonia/.editorconfig.template) · [.gitignore](templates/project/dotnet-avalonia/.gitignore.template) |
-| [C++ Qt](templates/project/cpp-qt/AGENTS.template.md) | Qt Widgets 或 Qt Quick、构建工具链与运行验证 | [.editorconfig](templates/project/cpp-qt/.editorconfig.template) · [.gitignore](templates/project/cpp-qt/.gitignore.template) |
-| [Android Kotlin](templates/project/android-kotlin/AGENTS.template.md) | Gradle、Android SDK、构建变体与设备验证 | [.editorconfig](templates/project/android-kotlin/.editorconfig.template) · [.gitignore](templates/project/android-kotlin/.gitignore.template) |
+| [Flutter App](templates/flutter-app/AGENTS.template.md) | Flutter SDK、应用平台、Widget 生命周期与测试 | [.editorconfig](templates/flutter-app/.editorconfig.template) · [.gitignore](templates/flutter-app/.gitignore.template) |
+| [C# WPF](templates/dotnet-wpf/AGENTS.template.md) | Windows 桌面应用、XAML 绑定、UI 线程与运行验证 | [.editorconfig](templates/dotnet-wpf/.editorconfig.template) · [.gitignore](templates/dotnet-wpf/.gitignore.template) |
+| [C# Avalonia](templates/dotnet-avalonia/AGENTS.template.md) | Avalonia 桌面应用、AXAML 与受影响平台的验证 | [.editorconfig](templates/dotnet-avalonia/.editorconfig.template) · [.gitignore](templates/dotnet-avalonia/.gitignore.template) |
+| [C++ Qt](templates/cpp-qt/AGENTS.template.md) | Qt Widgets 或 Qt Quick、构建工具链与运行验证 | [.editorconfig](templates/cpp-qt/.editorconfig.template) · [.gitignore](templates/cpp-qt/.gitignore.template) |
+| [Android Kotlin](templates/android-kotlin/AGENTS.template.md) | Gradle、Android SDK、构建变体与设备验证 | [.editorconfig](templates/android-kotlin/.editorconfig.template) · [.gitignore](templates/android-kotlin/.gitignore.template) |
+| [TypeScript monorepo](templates/typescript-monorepo/AGENTS.template.md) · [使用说明](templates/typescript-monorepo/README.md) | 工作区编译配置、包级检查和子目录规则 | [.editorconfig](templates/typescript-monorepo/.editorconfig.template) · [.gitignore](templates/typescript-monorepo/.gitignore.template) |
+| [C#/.NET 类库](templates/dotnet-class-library/AGENTS.template.md) · [使用说明](templates/dotnet-class-library/README.md) | 类库与测试项目的构建 SDK、目标框架和验证命令 | [.editorconfig](templates/dotnet-class-library/.editorconfig.template) · [.gitignore](templates/dotnet-class-library/.gitignore.template) |
 
 ## 配置全局规则
 
@@ -68,4 +68,4 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 3. 子目录有独立约定时，将局部差异写入该目录生效的规则文件，或新建 `AGENTS.md`。为该目录启动 Codex 会话并确认目录指导已加载。
 4. 从所选技术栈目录按需复制 `.editorconfig.template` 和 `.gitignore.template` 到目标仓库根目录，分别保存为 `.editorconfig` 和 `.gitignore`。也可使用通用配置样本。已有同名文件时，按项目实际的格式化规则和构建输出合并设置与忽略项。如果应用在子目录，按实际位置调整带前导 `/` 的忽略路径。
 
-本仓库的规则样本使用 `.template.md` 或 `.example.md` 后缀，配置样本使用 `.template` 或 `.example` 后缀。仓库根目录的 [AGENTS.md](AGENTS.md) 用于维护 Codex Workflows 本身。
+本仓库的规则模板使用 `.template.md` 后缀，配置样本使用 `.template` 后缀。仓库根目录的 [AGENTS.md](AGENTS.md) 用于维护 Codex Workflows 本身。

@@ -10,27 +10,26 @@ from typing import Optional
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 TEMPLATES = {
-    "generic": ("templates/project", "template"),
-    "android-kotlin": ("templates/project/android-kotlin", "template"),
-    "cpp-qt": ("templates/project/cpp-qt", "template"),
-    "dotnet-avalonia": ("templates/project/dotnet-avalonia", "template"),
-    "dotnet-wpf": ("templates/project/dotnet-wpf", "template"),
-    "flutter-app": ("templates/project/flutter-app", "template"),
-    "dotnet-class-library": ("examples/dotnet-class-library", "example"),
-    "typescript-monorepo": ("examples/typescript-monorepo", "example"),
+    "generic": ".",
+    "android-kotlin": "android-kotlin",
+    "cpp-qt": "cpp-qt",
+    "dotnet-avalonia": "dotnet-avalonia",
+    "dotnet-wpf": "dotnet-wpf",
+    "flutter-app": "flutter-app",
+    "dotnet-class-library": "dotnet-class-library",
+    "typescript-monorepo": "typescript-monorepo",
 }
 
 
 def read_template(template: str, project_name: str) -> list[tuple[Path, bytes]]:
-    source_directory, suffix = TEMPLATES[template]
-    source_root = REPOSITORY / source_directory
+    source_root = REPOSITORY / "templates" / TEMPLATES[template]
     mapping = [
-        (f"AGENTS.{suffix}.md", "AGENTS.md"),
-        (f".editorconfig.{suffix}", ".editorconfig"),
-        (f".gitignore.{suffix}", ".gitignore"),
+        ("AGENTS.template.md", "AGENTS.md"),
+        (".editorconfig.template", ".editorconfig"),
+        (".gitignore.template", ".gitignore"),
     ]
     if template == "typescript-monorepo":
-        mapping.append(("apps/web/AGENTS.example.md", "apps/web/AGENTS.md"))
+        mapping.append(("apps/web/AGENTS.template.md", "apps/web/AGENTS.md"))
 
     files = []
     for source, target in mapping:
