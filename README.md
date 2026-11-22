@@ -24,7 +24,7 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 
 - [全局安装脚本](scripts/install_global.py) 从仓库安装全局指令和六个 Markdown 模块，优先使用 `--codex-home` 指定的目录，其次使用 `CODEX_HOME`，默认使用当前用户主目录下的 `.codex`。同目录的 `AGENTS.override.md` 含有非空白内容时，以该文件为全局指令的安装目标。[Codex 指令加载](https://learn.chatgpt.com/docs/agent-configuration/agents-md#how-codex-discovers-guidance)
 - `--dry-run` 只显示安装计划。默认安装会跳过内容相同的文件（LF 和 CRLF 视为相同），发现有内容差异时暂停整次写入。保留个人规则时按下方手动说明合并。使用 `--replace` 时，脚本会输出备份目录，逐个将待替换的原文件移到备份目录，再独占创建新文件。遇到并发修改时，安装会中止并保留相关版本。Windows 会核对备份和替换文件的所有者及 DACL，无法保留时中止。安装后新开 Codex 会话检查加载结果。
-- [项目初始化脚本](scripts/init_project.py) 创建指定的新目录，并按模板放置 `AGENTS.md`、`.editorconfig` 和 `.gitignore`。`typescript-monorepo` 模板还会放置 `apps/web/AGENTS.md`。模板中的项目名称用新目录名填写，其他占位符按实际项目填写。
+- [项目初始化脚本](scripts/init_project.py) 默认创建新目录，并按模板放置 `AGENTS.md`、`.editorconfig` 和 `.gitignore`。`typescript-monorepo` 模板还会放置 `apps/web/AGENTS.md`。模板中的项目名称用目标目录名填写，其他占位符按实际项目填写。
 - `--template` 默认使用 `generic`，也可选择 `flutter-app`、`dotnet-wpf`、`dotnet-avalonia`、`cpp-qt`、`android-kotlin`、`typescript-monorepo` 或 `dotnet-class-library`。用 `--help` 查看用法。
 - 使用 `typescript-monorepo` 或 `dotnet-class-library` 模板生成的规则含有演示用的包名或解决方案，以及目录和命令。先按实际项目改写这些内容，再使用项目规则。
 
@@ -63,9 +63,26 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 
 ## 接入开发项目
 
-1. 复制所选项目模板到目标仓库根目录，保存为 `AGENTS.md`。目标位置已有规则时，将适用内容合并到实际生效的文件。同目录的非空 `AGENTS.override.md` 优先。
-2. 从项目配置和 CI 核对工具链版本与支持目标，再根据实际目录和脚本填写占位项，写明每条命令的运行目录和适用范围。
-3. 子目录有独立约定时，将局部差异写入该目录生效的规则文件，或新建 `AGENTS.md`。为该目录启动 Codex 会话并确认目录指导已加载。
-4. 从所选技术栈目录按需复制 `.editorconfig.template` 和 `.gitignore.template` 到目标仓库根目录，分别保存为 `.editorconfig` 和 `.gitignore`。也可使用通用配置样本。已有同名文件时，按项目实际的格式化规则和构建输出合并设置与忽略项。如果应用在子目录，按实际位置调整带前导 `/` 的忽略路径。
+从本仓库根目录运行以下命令，把路径和模板名换成实际项目的值。`--existing` 要求目标为已存在的普通目录。新建项目和接入已有项目均可用 `--dry-run` 只预览计划。
+
+**macOS**
+
+```sh
+python3 scripts/init_project.py "../Existing Flutter App" --template flutter-app --existing --dry-run
+python3 scripts/init_project.py "../Existing Flutter App" --template flutter-app --existing
+```
+
+**Windows PowerShell**
+
+```powershell
+py -3 .\scripts\init_project.py "..\Existing Flutter App" --template flutter-app --existing --dry-run
+py -3 .\scripts\init_project.py "..\Existing Flutter App" --template flutter-app --existing
+```
+
+脚本只创建缺失的目标文件，并列出需要手动合并的路径。规则目录存在含非空白内容的 `AGENTS.override.md` 时，按提示将模板规则合并到该文件。
+
+1. 从项目配置和 CI 核对工具链版本与支持目标，再根据实际目录和脚本填写占位项，写明命令的运行目录和适用范围。
+2. 子目录有独立约定时，将局部差异写入生效的规则文件，或新建 `AGENTS.md`。为该目录启动 Codex 会话并确认目录指导已加载。
+3. 对照所选模板的 `.editorconfig.template` 和 `.gitignore.template`，按项目实际的格式化规则和构建输出合并设置。如果应用在子目录，按实际位置调整带前导 `/` 的忽略路径。
 
 本仓库的规则模板使用 `.template.md` 后缀，配置样本使用 `.template` 后缀。仓库根目录的 [AGENTS.md](AGENTS.md) 用于维护 Codex Workflows 本身。

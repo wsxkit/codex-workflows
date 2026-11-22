@@ -175,3 +175,70 @@ class InitProjectConcurrencyTests(unittest.TestCase):
         for path, content in files:
             with self.subTest(path=path):
                 self.assertEqual((self.project / path).read_bytes(), content)
+
+    def test_existing_project_skips_file_created_during_exclusive_open(self):
+        self.project.mkdir()
+        agents = self.project / "AGENTS.md"
+        files = [(Path("AGENTS.md"), b"template"), (Path(".editorconfig"), b"config")]
+        pending, merge_targets, directories = init_project.plan_existing_project(self.project, files)
+        original_open = Path.open
+
+        def save_before_open(path, mode="r", *args, **kwargs):
+            if path == agents and mode == "xb":
+                with original_open(path, mode) as saved:
+                    saved.write(b"concurrent rules")
+            return original_open(path, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", save_before_open):
+            skipped = init_project.create_project(self.project, pending, existing_directories=directories)
+
+        self.assertEqual(merge_targets, [])
+        self.assertEqual(skipped, [Path("AGENTS.md")])
+        self.assertEqual(agents.read_bytes(), b"concurrent rules")
+        self.assertEqual((self.project / ".editorconfig").read_bytes(), b"config")
+
+    def test_existing_project_rollback_preserves_preexisting_paths(self):
+        apps = self.project / "apps"
+        apps.mkdir(parents=True)
+        config = self.project / ".editorconfig"
+        config.write_bytes(b"personal config")
+        personal = apps / "existing.txt"
+        personal.write_bytes(b"personal file")
+        files = init_project.read_template("typescript-monorepo", self.project.name)
+        pending, merge_targets, directories = init_project.plan_existing_project(self.project, files)
+        self.assertEqual(merge_targets, [Path(".editorconfig")])
+        original_open = Path.open
+
+        def fail_on_nested_rule(path, mode="r", *args, **kwargs):
+            if path == apps / "web/AGENTS.md" and mode == "xb":
+                raise OSError(errno.ENOSPC, "simulated write failure")
+            return original_open(path, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", fail_on_nested_rule):
+            with self.assertRaisesRegex(OSError, "simulated write failure"):
+                init_project.create_project(self.project, pending, existing_directories=directories)
+
+        self.assertCountEqual(self.project.iterdir(), [apps, config])
+        self.assertCountEqual(apps.iterdir(), [personal])
+        self.assertEqual(config.read_bytes(), b"personal config")
+        self.assertEqual(personal.read_bytes(), b"personal file")
+
+    def test_existing_project_rejects_subdirectory_replaced_after_planning(self):
+        web = self.project / "apps/web"
+        web.mkdir(parents=True)
+        files = init_project.read_template("typescript-monorepo", self.project.name)
+        pending, _, directories = init_project.plan_existing_project(self.project, files)
+
+        old_web = web.with_name("moved")
+        web.rename(old_web)
+        web.mkdir()
+        personal = web / "existing.txt"
+        personal.write_bytes(b"personal file")
+
+        with self.assertRaisesRegex(OSError, "初始化路径已变化"):
+            init_project.create_project(self.project, pending, existing_directories=directories)
+
+        self.assertCountEqual(web.iterdir(), [personal])
+        self.assertEqual(personal.read_bytes(), b"personal file")
+        self.assertEqual(list(old_web.iterdir()), [])
+        self.assertCountEqual(self.project.iterdir(), [web.parent])
