@@ -4,7 +4,7 @@
 
 ## 快速安装与初始化
 
-在仓库根目录执行以下命令。两个脚本均使用 Python 3.9 或更高版本的标准库。
+在仓库根目录执行以下命令。脚本使用 Python 3.9 或更高版本的标准库。
 
 **macOS**
 
@@ -86,3 +86,32 @@ py -3 .\scripts\init_project.py "..\Existing Flutter App" --template flutter-app
 3. 对照所选模板的 `.editorconfig.template` 和 `.gitignore.template`，按项目实际的格式化规则和构建输出合并设置。如果应用在子目录，按实际位置调整带前导 `/` 的忽略路径。
 
 本仓库的规则模板使用 `.template.md` 后缀，配置样本使用 `.template` 后缀。仓库根目录的 [AGENTS.md](AGENTS.md) 用于维护 Codex Workflows 本身。
+
+## 检查规则配置
+
+从本仓库根目录运行。省略选项时，检查当前目录和 `CODEX_HOME` 指定的目录，未设置 `CODEX_HOME` 时使用 `~/.codex`。只检查项目时使用 `--project`，只检查全局规则时使用 `--codex-home`，也可以同时指定两个选项。 [配置检查脚本](scripts/check_config.py)
+
+**macOS**
+
+```sh
+python3 scripts/check_config.py --project "../Existing Flutter App"
+python3 scripts/check_config.py --project "../Existing Flutter App" --codex-home "$HOME/.codex"
+```
+
+**Windows PowerShell**
+
+```powershell
+py -3 .\scripts\check_config.py --project "..\Existing Flutter App"
+```
+
+全局检查报告缺失的规则文件、与仓库模板内容不同的文件，以及当前生效的全局规则任务表中引用但缺失的模块。比较时将 LF 与 CRLF 视为一致。
+
+项目检查递归检查各目录中生效的 `AGENTS.md` 或 `AGENTS.override.md`，跳过 `.git` 和符号链接指向的子目录。按 `路径:行:列` 报告未填写的 `{{字段}}`，忽略说明用的 `{{…}}` 和 `{{...}}`。
+
+检查过程只读，输出问题位置。CI 可用 `--project` 独立检查项目，按退出码判断结果。
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 检查通过 |
+| `1` | 发现缺失项、内容差异或未填写的占位符 |
+| `2` | 参数无效或检查无法完成 |
