@@ -2,6 +2,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import errno
 import io
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
@@ -78,18 +79,17 @@ class RuleScriptsTests(unittest.TestCase):
         agents = self.home / "AGENTS.md"
         agents.write_bytes(b"local rules")
         files = install_global.plan_install(self.home)
-        original_replace = Path.replace
+        publish = install_global.publish_new
         interrupted = False
 
-        def replace_then_interrupt(path, target):
+        def publish_then_interrupt(temporary, destination):
             nonlocal interrupted
-            result = original_replace(path, target)
-            if target == agents and not interrupted:
+            publish(temporary, destination)
+            if destination == agents and not interrupted:
                 interrupted = True
                 raise KeyboardInterrupt
-            return result
 
-        with redirect_stdout(io.StringIO()), patch.object(Path, "replace", replace_then_interrupt):
+        with redirect_stdout(io.StringIO()), patch.object(install_global, "publish_new", publish_then_interrupt):
             with self.assertRaises(KeyboardInterrupt):
                 install_global.apply_plan(self.home, files, files)
 
@@ -98,6 +98,132 @@ class RuleScriptsTests(unittest.TestCase):
         backup, = self.home.glob("codex-workflows-backup-*")
         self.assertEqual((backup / "AGENTS.md").read_bytes(), b"local rules")
         self.assertTrue(all(not rule.path.exists() for rule in files if rule.path != agents))
+
+    def test_interrupt_after_moving_old_rule_restores_it(self):
+        self.home.mkdir()
+        agents = self.home / "AGENTS.md"
+        agents.write_bytes(b"local rules")
+        files = install_global.plan_install(self.home)
+        original_rename = Path.rename
+
+        def rename_then_interrupt(path, target):
+            renamed = original_rename(path, target)
+            if path == agents:
+                raise KeyboardInterrupt
+            return renamed
+
+        with redirect_stdout(io.StringIO()), patch.object(Path, "rename", rename_then_interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                install_global.apply_plan(self.home, files, files)
+
+        self.assertEqual(agents.read_bytes(), b"local rules")
+        backup, = self.home.glob("codex-workflows-backup-*/AGENTS.md")
+        self.assertEqual(backup.read_bytes(), b"local rules")
+        self.assertTrue(all(not rule.path.exists() for rule in files[:-1]))
+
+    def test_replace_preserves_save_after_final_snapshot_check(self):
+        original_rename = Path.rename
+        original_replace = Path.replace
+        personal = b"original rules"
+        saved = b"concurrent rules"
+
+        for atomic in (False, True):
+            with self.subTest(atomic_save=atomic):
+                home = self.workspace / str(atomic)
+                home.mkdir()
+                agents = home / "AGENTS.md"
+                agents.write_bytes(personal)
+                files = install_global.plan_install(home)
+                editor_file = home / "editor-save"
+                edited = False
+
+                def save():
+                    nonlocal edited
+                    if edited:
+                        return
+                    edited = True
+                    if atomic:
+                        editor_file.write_bytes(saved)
+                        original_replace(editor_file, agents)
+                    else:
+                        agents.write_bytes(saved)
+
+                def save_before_replace(path, target):
+                    if target == agents:
+                        save()
+                    return original_replace(path, target)
+
+                def save_before_rename(path, target):
+                    if path == agents:
+                        save()
+                    return original_rename(path, target)
+
+                with patch.object(Path, "replace", save_before_replace):
+                    with patch.object(Path, "rename", save_before_rename), redirect_stdout(io.StringIO()):
+                        with self.assertRaisesRegex(ValueError, "文件在安装期间发生变化"):
+                            install_global.apply_plan(home, files, files)
+
+                self.assertTrue(edited)
+                self.assertEqual(agents.read_bytes(), saved)
+                backup, = home.glob("codex-workflows-backup-*/AGENTS.md")
+                self.assertEqual(backup.read_bytes(), saved)
+                self.assertTrue(all(not rule.path.exists() for rule in files[:-1]))
+
+    def test_replace_preserves_rule_recreated_before_publication(self):
+        self.home.mkdir()
+        agents = self.home / "AGENTS.md"
+        agents.write_bytes(b"original rules")
+        files = install_global.plan_install(self.home)
+        publish = install_global.publish_new
+
+        def save_before_publish(temporary, destination):
+            if destination == agents:
+                with destination.open("xb") as saved:
+                    saved.write(b"concurrent rules")
+            publish(temporary, destination)
+
+        with patch.object(install_global, "publish_new", save_before_publish):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(FileExistsError):
+                    install_global.apply_plan(self.home, files, files)
+
+        self.assertEqual(agents.read_bytes(), b"concurrent rules")
+        backup, = self.home.glob("codex-workflows-backup-*/AGENTS.md")
+        self.assertEqual(backup.read_bytes(), b"original rules")
+        self.assertTrue(all(not rule.path.exists() for rule in files[:-1]))
+
+    def test_replacement_rollback_preserves_late_save(self):
+        self.home.mkdir()
+        agents = self.home / "AGENTS.md"
+        agents.write_bytes(b"original rules")
+        files = install_global.plan_install(self.home)
+        original_write = install_global.write_rule
+        original_rename = Path.rename
+        rolling_back = False
+
+        def write_then_interrupt(attempt):
+            nonlocal rolling_back
+            original_write(attempt)
+            if attempt.rule.path == agents:
+                rolling_back = True
+                raise KeyboardInterrupt
+
+        def save_before_rollback_rename(path, target):
+            if path == agents and rolling_back:
+                path.write_bytes(b"concurrent rules")
+            return original_rename(path, target)
+
+        with patch.object(install_global, "write_rule", write_then_interrupt):
+            with patch.object(Path, "rename", save_before_rollback_rename):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                    with self.assertRaises(KeyboardInterrupt):
+                        install_global.apply_plan(self.home, files, files)
+
+        self.assertIn("文件在恢复期间发生变化", errors.getvalue())
+        self.assertEqual(agents.read_bytes(), b"concurrent rules")
+        backup, = self.home.glob("codex-workflows-backup-*/AGENTS.md")
+        self.assertEqual(backup.read_bytes(), b"original rules")
+        self.assertTrue(all(not rule.path.exists() for rule in files[:-1]))
 
     def test_interrupt_after_first_publication_leaves_no_empty_entry(self):
         files = install_global.plan_install(self.home)
@@ -124,7 +250,12 @@ class RuleScriptsTests(unittest.TestCase):
         original_open = Path.open
 
         def open_then_interrupt(path, mode="r", *args, **kwargs):
-            if path.name == entry.name and mode == "xb":
+            is_entry_candidate = path.name == entry.name or path.name.startswith(f".{entry.name}.")
+            if is_entry_candidate and mode == "xb":
+                if sys.platform == "darwin":
+                    file = original_open(path, mode, *args, **kwargs)
+                    signal.raise_signal(signal.SIGINT)
+                    return file
                 with original_open(path, mode, *args, **kwargs):
                     raise KeyboardInterrupt
             return original_open(path, mode, *args, **kwargs)
@@ -133,6 +264,8 @@ class RuleScriptsTests(unittest.TestCase):
             install_global.apply_plan(self.home, files, files)
 
         self.assertTrue(all(not rule.path.exists() for rule in files))
+        self.assertCountEqual(self.home.iterdir(), [self.home / "rules"])
+        self.assertEqual(list((self.home / "rules").iterdir()), [])
 
     def test_first_install_does_not_overwrite_concurrently_created_file(self):
         files = install_global.plan_install(self.home)
@@ -248,6 +381,36 @@ class RuleScriptsTests(unittest.TestCase):
         self.assertEqual(backup.read_bytes(), personal)
         self.assertEqual(entry.read_bytes(), files[-1].desired)
         self.assertTrue(all(path.read_bytes() == content for path, content in crlf.items() if path != entry))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS file metadata")
+    def test_macos_first_install_inherits_destination_file_acl(self):
+        rules = self.home / "rules"
+        rules.mkdir(parents=True)
+
+        def acl_entries(path):
+            return subprocess.check_output(["/bin/ls", "-led", str(path)]).splitlines()[1:]
+
+        expected = {}
+        for parent, access in ((self.home, "allow"), (rules, "deny")):
+            subprocess.run(["/bin/chmod", "+a", f"user:nobody {access} read,file_inherit", str(parent)], check=True)
+            probe = parent / "inheritance-probe"
+            probe.write_bytes(b"direct creation")
+            entries = acl_entries(probe)
+            self.assertTrue(entries)
+            expected[parent] = entries, stat.S_IMODE(probe.stat().st_mode)
+            probe.unlink()
+
+        files = install_global.plan_install(self.home)
+        install_global.apply_plan(self.home, files, files)
+
+        for rule in files:
+            with self.subTest(path=rule.path):
+                entries, permissions = expected[rule.path.parent]
+                self.assertEqual(acl_entries(rule.path), entries)
+                self.assertEqual(stat.S_IMODE(rule.path.stat().st_mode), permissions)
+                self.assertEqual(rule.path.read_bytes(), rule.desired)
+        self.assertCountEqual(self.home.iterdir(), [rules, files[-1].path])
+        self.assertCountEqual(rules.iterdir(), [rule.path for rule in files[:-1]])
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS file metadata")
     def test_macos_replacement_and_backup_preserve_access_metadata(self):

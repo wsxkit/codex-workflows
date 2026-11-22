@@ -2,18 +2,20 @@
 """将本仓库的全局规则安装到 Codex home。"""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 from typing import Optional, TYPE_CHECKING
+from uuid import uuid4
 
 if sys.platform == "win32" or TYPE_CHECKING:
     if __package__:
@@ -34,6 +36,15 @@ class FileSnapshot:
     version: tuple[int, ...]
     dacl: Optional["DaclSnapshot"] = None
 
+    def matches_moved(self, snapshot: Optional["FileSnapshot"]) -> bool:
+        # 重命名、创建或删除硬链接可能更新 ctime。
+        return (
+            snapshot is not None
+            and self.version[:-1] == snapshot.version[:-1]
+            and self.content == snapshot.content
+            and self.dacl == snapshot.dacl
+        )
+
 
 @dataclass(frozen=True)
 class RuleFile:
@@ -48,10 +59,11 @@ class RuleFile:
         )
 
 
-@dataclass(frozen=True)
+@dataclass
 class RuleBackup:
     path: Path
-    snapshot: FileSnapshot
+    snapshot: Optional[FileSnapshot] = None
+    move_started: bool = False
 
 
 @dataclass
@@ -132,11 +144,6 @@ def check_snapshot(rule: RuleFile) -> None:
         raise ValueError(f"文件在安装期间发生变化：{rule.path}")
 
 
-def check_backup(backup: RuleBackup) -> None:
-    if read_existing(backup.path) != backup.snapshot:
-        raise ValueError(f"规则备份在安装期间发生变化：{backup.path}")
-
-
 def copy_metadata(source: Path, destination: Path) -> None:
     if sys.platform == "win32":
         shutil.copystat(source, destination)
@@ -180,7 +187,38 @@ def write_candidate(path: Path, content: bytes, metadata: Optional[Path]) -> Non
 
 
 @contextmanager
+def staged_macos_new_rule(path: Path, content: bytes):
+    # 只对文件生效的 ACL 必须从目标父目录直接继承。
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}")
+    identity = None
+    try:
+        with ExitStack() as stack:
+            # 创建后先记录文件身份，确保收到 Ctrl-C 时仍能安全清理。
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+            try:
+                file = stack.enter_context(temporary.open("xb"))
+                identity = os.fstat(file.fileno())
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            if file.write(content) != len(content):
+                raise OSError(f"规则文件未写完整：{temporary}")
+        if not os.path.samestat(identity, temporary.lstat()):
+            raise ValueError(f"候选文件在写入期间发生变化：{temporary}")
+        yield temporary
+    finally:
+        try:
+            if identity is not None and os.path.samestat(identity, temporary.lstat()):
+                temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
 def staged_rule(path: Path, content: bytes, metadata: Optional[Path]):
+    if sys.platform == "darwin" and metadata is None:
+        with staged_macos_new_rule(path, content) as temporary:
+            yield temporary
+        return
     with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as directory:
         temporary = Path(directory) / path.name
         write_candidate(temporary, content, metadata)
@@ -194,24 +232,34 @@ def publish_new(temporary: Path, destination: Path) -> None:
         os.link(temporary, destination)
 
 
+def publish_replacement(
+    temporary: Path, destination: Path, backup: RuleBackup, expected: FileSnapshot, *, operation: str
+) -> None:
+    # 移走实际占据目标路径的文件，再独占发布。并发保存的版本仍保留在原路径或备份中。
+    if os.path.lexists(backup.path):
+        raise FileExistsError(f"备份路径已存在：{backup.path}")
+    backup.move_started = True
+    destination.rename(backup.path)
+    backup.snapshot = read_existing(backup.path)
+    if not expected.matches_moved(backup.snapshot):
+        raise ValueError(f"文件在{operation}期间发生变化：{destination}。移出的文件保存在 {backup.path}。")
+    publish_new(temporary, destination)
+
+
 def write_rule(attempt: WriteAttempt) -> None:
     rule = attempt.rule
     backup = attempt.backup
     check_snapshot(rule)
-    if backup is not None:
-        check_backup(backup)
-    with staged_rule(rule.path, rule.desired, backup.path if backup is not None else None) as temporary:
+    with staged_rule(rule.path, rule.desired, rule.path if backup is not None else None) as temporary:
         # 先登记写好的候选文件，发布完成后立即中断也能回滚。
         attempt.staged = read_existing(temporary)
         if attempt.staged is None or not attempt.staged.version[1] or attempt.staged.content != rule.desired:
             raise OSError(f"无法确认候选文件身份：{temporary}")
-        if backup is not None:
-            check_backup(backup)
         check_snapshot(rule)
-        if backup is None:
-            publish_new(temporary, rule.path)
+        if backup is not None and rule.existing is not None:
+            publish_replacement(temporary, rule.path, backup, rule.existing, operation="安装")
         else:
-            temporary.replace(rule.path)
+            publish_new(temporary, rule.path)
     attempt.published = current_installation(attempt)
     if attempt.published is None:
         raise ValueError(f"发布后无法确认规则文件：{rule.path}")
@@ -225,37 +273,63 @@ def current_installation(attempt: WriteAttempt) -> Optional[FileSnapshot]:
         return None
     if staged is None or current.version[:2] != staged.version[:2]:
         raise ValueError(f"无法确认文件仍为本次安装所写入：{path}")
-    # 发布和删除临时硬链接会更新 ctime。完成发布后使用包含 ctime 的完整快照。
     if attempt.published is not None:
         unchanged = current == attempt.published
     else:
-        unchanged = (current.version[:-1], current.content, current.dacl) == (
-            staged.version[:-1], staged.content, staged.dacl
-        )
+        unchanged = staged.matches_moved(current)
     if not unchanged:
         raise ValueError(f"文件已再次变化：{path}")
     return current
 
 
+def restore_replacement(attempt: WriteAttempt, backup: RuleBackup) -> None:
+    if not backup.move_started:
+        return
+    path = attempt.rule.path
+    saved = read_existing(backup.path)
+    if backup.snapshot is not None and saved != backup.snapshot:
+        raise ValueError(f"规则备份在安装期间发生变化：{backup.path}")
+    # 中断可能发生在移动旧文件之后、读取备份快照之前。
+    if saved is None:
+        return
+    current = current_installation(attempt)
+    if current is None and attempt.published is not None:
+        return
+    with staged_rule(path, saved.content, backup.path) as temporary:
+        if read_existing(backup.path) != saved:
+            raise ValueError(f"规则备份在恢复期间发生变化：{backup.path}")
+        if current is None:
+            publish_new(temporary, path)
+            return
+        if read_existing(path) != current:
+            raise ValueError(f"文件在恢复期间发生变化：{path}")
+
+        displaced = RuleBackup(backup.path.with_name(f".{path.name}.rollback"))
+        try:
+            publish_replacement(temporary, path, displaced, current, operation="恢复")
+        except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
+            if displaced.move_started and os.path.lexists(displaced.path) and not os.path.lexists(path):
+                try:
+                    if read_existing(displaced.path) is not None:
+                        publish_new(displaced.path, path)
+                except (OSError, ValueError, RuntimeError) as error:
+                    print(f"恢复失败：{error}。移出的文件保存在 {displaced.path}。", file=sys.stderr)
+            raise
+
+
 def rollback_rule(attempt: WriteAttempt) -> None:
     if attempt.staged is None:
+        return
+    if attempt.backup is not None:
+        restore_replacement(attempt, attempt.backup)
         return
     current = current_installation(attempt)
     if current is None:
         return
     path = attempt.rule.path
-    backup = attempt.backup
-    if backup is None:
-        if read_existing(path) != current:
-            raise ValueError(f"文件在恢复期间发生变化：{path}")
-        path.unlink()
-    else:
-        check_backup(backup)
-        with staged_rule(path, backup.snapshot.content, backup.path) as temporary:
-            check_backup(backup)
-            if read_existing(path) != current:
-                raise ValueError(f"文件在恢复期间发生变化：{path}")
-            temporary.replace(path)
+    if read_existing(path) != current:
+        raise ValueError(f"文件在恢复期间发生变化：{path}")
+    path.unlink()
 
 
 def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> None:
@@ -267,27 +341,28 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
     if changes:
         (home / "rules").mkdir(parents=True, exist_ok=True)
 
-    if any(rule.existing is not None for rule in changes):
-        backup = Path(tempfile.mkdtemp(prefix="codex-workflows-backup-", dir=home))
-        for attempt in attempts:
-            rule = attempt.rule
-            if rule.existing is None:
-                continue
-            check_snapshot(rule)
-            destination = backup / rule.path.relative_to(home)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            write_candidate(destination, rule.existing.content, rule.path)
-            snapshot = read_existing(destination)
-            if snapshot is None or (snapshot.content, snapshot.dacl) != (rule.existing.content, rule.existing.dacl):
-                raise ValueError(f"无法确认规则备份：{destination}")
-            check_snapshot(rule)
-            attempt.backup = RuleBackup(destination, snapshot)
-        print(f"备份目录：{backup}")
+    backup_roots: dict[Path, Path] = {}
+    for attempt in attempts:
+        rule = attempt.rule
+        if rule.existing is None:
+            continue
+        # 规则目录可独立挂载。备份需要与原文件位于同一文件系统，才能直接重命名。
+        parent = rule.path.parent if rule.path.parent.stat().st_dev != home.stat().st_dev else home
+        if parent not in backup_roots:
+            backup_roots[parent] = Path(tempfile.mkdtemp(prefix="codex-workflows-backup-", dir=parent))
+            print(f"备份目录：{backup_roots[parent]}", flush=True)
+        destination = backup_roots[parent] / rule.path.relative_to(parent)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        attempt.backup = RuleBackup(destination)
 
     try:
         for attempt in attempts:
             check_entry(home, entry)
             write_rule(attempt)
+        for attempt in attempts:
+            backup = attempt.backup
+            if backup is not None and read_existing(backup.path) != backup.snapshot:
+                raise ValueError(f"规则备份在安装期间发生变化：{backup.path}")
         for rule in files:
             current = read_existing(rule.path)
             if not rule.matches(current):
