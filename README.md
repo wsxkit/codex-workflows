@@ -23,7 +23,7 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 ```
 
 - [全局安装脚本](scripts/install_global.py) 从仓库安装全局指令和六个 Markdown 模块，优先使用 `--codex-home` 指定的目录，其次使用 `CODEX_HOME`，默认使用当前用户主目录下的 `.codex`。同目录的 `AGENTS.override.md` 含有非空白内容时，以该文件为全局指令的安装目标。[Codex 指令加载](https://learn.chatgpt.com/docs/agent-configuration/agents-md#how-codex-discovers-guidance)
-- `--dry-run` 只显示安装计划。默认安装会跳过内容相同的文件（LF 和 CRLF 视为相同），发现有内容差异时暂停整次写入。保留个人规则时按下方手动说明合并。使用 `--replace` 时，脚本会输出备份目录，逐个将待替换的原文件移到备份目录，再独占创建新文件。遇到并发修改时，安装会中止并保留相关版本。Windows 会核对备份和替换文件的所有者及 DACL，无法保留时中止。安装后新开 Codex 会话检查加载结果。
+- `--dry-run` 只显示安装或恢复计划。默认安装会跳过内容相同的文件（LF 和 CRLF 视为相同），发现有内容差异时暂停整次写入。保留个人规则时按下方手动说明合并。使用 `--replace` 时，脚本会输出备份目录，逐个将待替换的原文件移到备份目录，再独占创建新文件。遇到并发修改时，安装会中止并保留相关版本。Windows 会核对备份和替换文件的所有者及 DACL，无法保留时中止。安装后新开 Codex 会话检查加载结果。
 - [项目初始化脚本](scripts/init_project.py) 默认创建新目录，并按模板放置 `AGENTS.md`、`.editorconfig` 和 `.gitignore`。`typescript-monorepo` 模板还会放置 `apps/web/AGENTS.md`。模板中的项目名称用目标目录名填写，其他占位符按实际项目填写。
 - `--template` 默认使用 `generic`，也可选择 `flutter-app`、`dotnet-wpf`、`dotnet-avalonia`、`cpp-qt`、`android-kotlin`、`typescript-monorepo` 或 `dotnet-class-library`。用 `--help` 查看用法。
 - 使用 `typescript-monorepo` 或 `dotnet-class-library` 模板生成的规则含有演示用的包名或解决方案，以及目录和命令。先按实际项目改写这些内容，再使用项目规则。
@@ -60,6 +60,32 @@ py -3 .\scripts\init_project.py "..\My Flutter App" --template flutter-app
 4. 启动新的 Codex 会话，确认全局指导和相关项目指导已生效。可选一项实际任务，请 Codex 说明会查阅哪个模块。
 
 全局模板通过任务表指示 Codex 按需读取模块。Markdown 模块属于文本指导。Codex 原生的 `.rules` 文件控制沙箱外的命令执行策略。 [Codex 指令加载](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [Codex 命令规则](https://learn.chatgpt.com/docs/agent-configuration/rules)
+
+## 恢复全局规则备份
+
+从本仓库根目录运行。将示例路径换成安装时输出的备份目录。安装时使用了自定义 Codex home，就在恢复时通过 `--codex-home` 或 `CODEX_HOME` 指向同一目录。
+
+**macOS**
+
+```sh
+restore_backup_dir="$HOME/.codex/codex-workflows-backup-xxxxxxxx"
+python3 scripts/install_global.py --restore "$restore_backup_dir" --dry-run
+python3 scripts/install_global.py --restore "$restore_backup_dir"
+```
+
+**Windows PowerShell**
+
+```powershell
+$restore_backup_dir = "$HOME\.codex\codex-workflows-backup-xxxxxxxx"
+py -3 .\scripts\install_global.py --restore "$restore_backup_dir" --dry-run
+py -3 .\scripts\install_global.py --restore "$restore_backup_dir"
+```
+
+`--dry-run` 以只读方式列出恢复计划。确认后去掉 `--dry-run` 即可执行。`--restore` 与 `--replace` 互斥。
+
+成功替换后，备份目录内的 `manifest.json` 记录备份文件和安装后的文件状态。恢复只处理清单中的文件，保留原安装新建的文件，并将恢复前的版本保存到新的备份目录。
+
+若目标文件在安装后有改动或缺失，脚本会列出冲突并以退出码 `1` 中止本次恢复，保留当前文件。缺少清单的旧备份无法自动核对，可从备份中手动合并需要恢复的内容。
 
 ## 接入开发项目
 

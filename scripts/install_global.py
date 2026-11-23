@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""将本仓库的全局规则安装到 Codex home。"""
+"""安装或恢复 Codex home 中的全局规则。"""
 
 import argparse
 from contextlib import contextmanager, ExitStack
 import ctypes
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +19,9 @@ import tempfile
 from typing import Optional, TYPE_CHECKING
 from uuid import uuid4
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 if sys.platform == "win32" or TYPE_CHECKING:
     if __package__:
         from ._windows_acl import DaclSnapshot, copy_dacl, read_dacl
@@ -26,6 +31,9 @@ if sys.platform == "win32" or TYPE_CHECKING:
 
 SOURCE = Path(__file__).resolve().parents[1] / "global"
 MODULE_REFERENCE = re.compile(r"^[ \t]*\|[^\r\n]*\|[ \t]*`([a-z0-9-]+-rules\.md)`[ \t]*\|[ \t]*\r?$", re.M)
+BACKUP_MANIFEST = "manifest.json"
+BACKUP_TARGET = re.compile(r"AGENTS(?:\.override)?\.md|rules/[a-z0-9-]+-rules\.md")
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 COPYFILE_METADATA = (1 << 0) | (1 << 1) | (1 << 2)
 COPYFILE_NOFOLLOW = (1 << 18) | (1 << 19)
 
@@ -51,8 +59,11 @@ class RuleFile:
     path: Path
     desired: bytes
     existing: Optional[FileSnapshot]
+    restore_source: Optional[tuple[Path, FileSnapshot]] = None
 
     def matches(self, snapshot: Optional[FileSnapshot]) -> bool:
+        if self.restore_source is not None:
+            return snapshot is not None and snapshot.content == self.desired
         return (
             snapshot is not None
             and snapshot.content.replace(b"\r\n", b"\n") == self.desired.replace(b"\r\n", b"\n")
@@ -81,6 +92,16 @@ def file_version(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
+def snapshot_fingerprint(snapshot: FileSnapshot) -> str:
+    dacl = snapshot.dacl
+    access = None
+    if dacl is not None:
+        entries = None if dacl.entries is None else (dacl.entries[0], dacl.entries[1].hex())
+        access = (dacl.owner.hex(), dacl.control, entries)
+    state = (sha256(snapshot.content).hexdigest(), snapshot.version, access)
+    return sha256(json.dumps(state, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
 def read_existing(path: Path) -> Optional[FileSnapshot]:
     try:
         info = path.lstat()
@@ -96,6 +117,12 @@ def read_existing(path: Path) -> Optional[FileSnapshot]:
     if file_version(path.lstat()) != version:
         raise ValueError(f"文件在读取期间发生变化：{path}")
     return FileSnapshot(content, version, dacl)
+
+
+def read_archived_file(path: Path) -> Optional[FileSnapshot]:
+    if path.parent.resolve() != path.parent:
+        raise ValueError(f"备份文件路径无效：{path}")
+    return read_existing(path)
 
 
 def check_rule_directory(home: Path) -> None:
@@ -249,15 +276,24 @@ def publish_replacement(
 def write_rule(attempt: WriteAttempt) -> None:
     rule = attempt.rule
     backup = attempt.backup
+    restore_source = rule.restore_source
     check_snapshot(rule)
-    with staged_rule(rule.path, rule.desired, rule.path if backup is not None else None) as temporary:
+    metadata = rule.path if backup is not None else None
+    if restore_source is not None:
+        metadata, archived = restore_source
+        if read_archived_file(metadata) != archived:
+            raise ValueError(f"规则备份在恢复期间发生变化：{metadata}")
+    with staged_rule(rule.path, rule.desired, metadata) as temporary:
         # 先登记写好的候选文件，发布完成后立即中断也能回滚。
         attempt.staged = read_existing(temporary)
         if attempt.staged is None or not attempt.staged.version[1] or attempt.staged.content != rule.desired:
             raise OSError(f"无法确认候选文件身份：{temporary}")
+        if restore_source is not None and read_archived_file(restore_source[0]) != restore_source[1]:
+            raise ValueError(f"规则备份在恢复期间发生变化：{restore_source[0]}")
         check_snapshot(rule)
         if backup is not None and rule.existing is not None:
-            publish_replacement(temporary, rule.path, backup, rule.existing, operation="安装")
+            operation = "恢复" if restore_source is not None else "安装"
+            publish_replacement(temporary, rule.path, backup, rule.existing, operation=operation)
         else:
             publish_new(temporary, rule.path)
     attempt.published = current_installation(attempt)
@@ -332,8 +368,28 @@ def rollback_rule(attempt: WriteAttempt) -> None:
     path.unlink()
 
 
-def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> None:
-    entry = files[-1].path
+def write_backup_manifest(home: Path, root: Path, attempts: list[WriteAttempt]) -> None:
+    records = []
+    for attempt in attempts:
+        backup = attempt.backup
+        installed = attempt.published
+        if backup is None or backup.snapshot is None or installed is None:
+            raise ValueError(f"无法确认备份和写入版本：{attempt.rule.path}")
+        records.append({
+            "target": attempt.rule.path.relative_to(home).as_posix(),
+            "source": backup.path.relative_to(root).as_posix(),
+            "archived": snapshot_fingerprint(backup.snapshot),
+            "installed": snapshot_fingerprint(installed),
+        })
+    path = root / BACKUP_MANIFEST
+    content = (json.dumps({"version": 1, "files": records}, indent=2) + "\n").encode("utf-8")
+    with staged_rule(path, content, None) as temporary:
+        publish_new(temporary, path)
+
+
+def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile], *, entry: Optional[Path] = None) -> None:
+    if entry is None:
+        entry = files[-1].path
     check_entry(home, entry)
     attempts = [WriteAttempt(rule) for rule in changes]
     for rule in files:
@@ -342,6 +398,7 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
         (home / "rules").mkdir(parents=True, exist_ok=True)
 
     backup_roots: dict[Path, Path] = {}
+    backup_batches: dict[Path, list[WriteAttempt]] = {}
     for attempt in attempts:
         rule = attempt.rule
         if rule.existing is None:
@@ -351,9 +408,11 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
         if parent not in backup_roots:
             backup_roots[parent] = Path(tempfile.mkdtemp(prefix="codex-workflows-backup-", dir=parent))
             print(f"备份目录：{backup_roots[parent]}", flush=True)
-        destination = backup_roots[parent] / rule.path.relative_to(parent)
+        root = backup_roots[parent]
+        destination = root / rule.path.relative_to(parent)
         destination.parent.mkdir(parents=True, exist_ok=True)
         attempt.backup = RuleBackup(destination)
+        backup_batches.setdefault(root, []).append(attempt)
 
     try:
         for attempt in attempts:
@@ -368,6 +427,8 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
             if not rule.matches(current):
                 raise ValueError(f"安装后无法确认规则内容：{rule.path}")
         check_entry(home, entry)
+        for root, batch in backup_batches.items():
+            write_backup_manifest(home, root, batch)
     except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
         for attempt in reversed(attempts):
             try:
@@ -378,16 +439,103 @@ def apply_plan(home: Path, files: list[RuleFile], changes: list[RuleFile]) -> No
         raise
 
 
+def read_backup_manifest(backup: Path) -> list[dict[str, str]]:
+    path = backup / BACKUP_MANIFEST
+    existing = read_existing(path)
+    if existing is None:
+        raise ValueError(f"备份缺少恢复清单，无法核对安装后的版本。请手动合并 {backup} 中的文件。")
+    try:
+        manifest = json.loads(existing.content)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError(f"备份恢复清单格式错误：{path}") from None
+    if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        raise ValueError(f"备份恢复清单版本不受支持：{path}")
+
+    records = manifest.get("files")
+    if not isinstance(records, list) or not records:
+        raise ValueError(f"备份恢复清单缺少文件记录：{path}")
+    targets = set()
+    for record in records:
+        if not isinstance(record, dict) or any(
+            not isinstance(record.get(key), str) for key in ("target", "source", "archived", "installed")
+        ):
+            raise ValueError(f"备份恢复清单记录无效：{path}")
+        target = record["target"]
+        if (
+            not BACKUP_TARGET.fullmatch(target)
+            or target in targets
+            or record["source"] not in {target, target.rsplit("/", 1)[-1]}
+            or not FINGERPRINT.fullmatch(record["archived"])
+            or not FINGERPRINT.fullmatch(record["installed"])
+        ):
+            raise ValueError(f"备份恢复清单记录无效：{path}")
+        targets.add(target)
+    return records
+
+
+def restore_backup(home: Path, backup: Path, *, dry_run: bool) -> int:
+    check_rule_directory(home)
+    backup = backup.expanduser().resolve(strict=True)
+    records = read_backup_manifest(backup)
+    print(f"Codex home：{home}")
+    print(f"恢复来源：{backup}")
+    try:
+        entry, _ = effective_entry(home)
+    except (OSError, ValueError) as error:
+        print(f"恢复冲突  {error}", file=sys.stderr)
+        return 1
+    changes = []
+    for record in records:
+        relative = record["target"]
+        target = home / relative
+        source = backup / record["source"]
+        reason = None
+        if target.parent == home and target != entry:
+            reason = "全局规则生效入口已变化"
+        elif source == target:
+            reason = "备份文件路径无效"
+        else:
+            try:
+                archived = read_archived_file(source)
+                current = read_existing(target)
+            except (OSError, ValueError) as error:
+                reason = str(error)
+            else:
+                if archived is None or snapshot_fingerprint(archived) != record["archived"]:
+                    reason = "备份文件已缺失或发生变化"
+                elif current is None or snapshot_fingerprint(current) != record["installed"]:
+                    reason = "目标文件在安装后已缺失或发生变化"
+                else:
+                    changes.append(RuleFile(target, archived.content, current, (source, archived)))
+        if reason is None:
+            print(f"待恢复  {relative}")
+        else:
+            print(f"恢复冲突  {relative}  {reason}")
+
+    if len(changes) != len(records):
+        print("恢复已暂停。请核对冲突文件并手动合并。", file=sys.stderr)
+        return 1
+    if not dry_run:
+        apply_plan(home, changes, changes, entry=entry)
+        print(f"已恢复 {len(changes)} 个规则文件。")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex-home", type=Path, help="目标目录，默认使用 CODEX_HOME 或 ~/.codex")
-    parser.add_argument("--dry-run", action="store_true", help="仅查看每个文件的安装计划")
-    parser.add_argument("--replace", action="store_true", help="备份与仓库不同的目标文件后替换")
+    parser.add_argument("--dry-run", action="store_true", help="仅查看安装或恢复计划")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--replace", action="store_true", help="备份与仓库不同的目标文件后替换")
+    operation.add_argument("--restore", type=Path, metavar="备份目录", help="从指定备份目录恢复规则")
     args = parser.parse_args()
+    action = "恢复" if args.restore is not None else "安装"
 
     try:
         configured_home = args.codex_home or os.environ.get("CODEX_HOME")
         home = (Path(configured_home) if configured_home else Path.home() / ".codex").expanduser().resolve()
+        if args.restore is not None:
+            return restore_backup(home, args.restore, dry_run=args.dry_run)
         files = plan_install(home)
         changes = []
         conflicts = []
@@ -416,10 +564,10 @@ def main() -> int:
             print(f"已安装 {len(changes)} 个规则文件。")
         return 0
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"安装失败：{error}", file=sys.stderr)
+        print(f"{action}失败：{error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("安装已中断。", file=sys.stderr)
+        print(f"{action}已中断。", file=sys.stderr)
         return 130
 
 
