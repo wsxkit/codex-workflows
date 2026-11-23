@@ -141,3 +141,13 @@ py -3 .\scripts\check_config.py --project "..\Existing Flutter App"
 | `0` | 检查通过 |
 | `1` | 发现缺失项、内容差异或未填写的占位符 |
 | `2` | 参数无效或检查无法完成 |
+
+## 测试
+
+默认在仓库根目录运行本地测试，覆盖全部 8 个模板的 CLI 初始化。Windows PowerShell 使用 `py -3` 代替 `python3`。
+
+```sh
+python3 -B -m unittest discover -s tests -v
+```
+
+需要托管环境验证时，在 GitHub Actions 手动运行 `CI`。工作流在 macOS 和 Windows 上使用 Python 3.9 运行同一套测试。 [CI 工作流](.github/workflows/ci.yml)

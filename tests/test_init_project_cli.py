@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from scripts import init_project
+
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 INIT_PROJECT = REPOSITORY / "scripts" / "init_project.py"
@@ -41,6 +43,33 @@ class InitProjectCliTests(unittest.TestCase):
         result = self.run_init(project)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(agents.read_bytes(), b"local rules\r\n")
+
+    def test_initializes_every_template_from_cli(self):
+        templates = {"generic": TEMPLATES}
+        templates.update((path.name, path) for path in sorted(TEMPLATES.iterdir()) if path.is_dir())
+        self.assertEqual(templates.keys(), init_project.TEMPLATES.keys())
+
+        for name, template in templates.items():
+            with self.subTest(template=name):
+                project = self.workspace / f"{name} 示例项目"
+                result = self.run_init(project, "--template", name)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+                expected = {
+                    "AGENTS.md": (template / "AGENTS.template.md").read_bytes().replace(
+                        "{{项目名称}}".encode("utf-8"), project.name.encode("utf-8")
+                    ),
+                    ".editorconfig": (template / ".editorconfig.template").read_bytes(),
+                    ".gitignore": (template / ".gitignore.template").read_bytes(),
+                }
+                if name == "typescript-monorepo":
+                    expected["apps/web/AGENTS.md"] = (template / "apps/web/AGENTS.template.md").read_bytes()
+                actual = {
+                    path.relative_to(project).as_posix(): path.read_bytes()
+                    for path in project.rglob("*")
+                    if path.is_file()
+                }
+                self.assertEqual(actual, expected)
 
     def test_existing_creates_missing_files_and_reports_manual_merge_on_repeat(self):
         project = self.workspace / "已有 仓库"
