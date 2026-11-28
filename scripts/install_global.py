@@ -202,8 +202,11 @@ def copy_metadata(source: Path, destination: Path) -> None:
         raise ValueError(f"无法保留文件属性：{source}")
 
 
-def write_candidate(path: Path, content: bytes, metadata: Optional[Path]) -> None:
-    with path.open("xb") as file:
+def write_candidate(
+    path: Path, content: bytes, metadata: Optional[Path], *, descriptor: Optional[int] = None
+) -> None:
+    stream = path.open("xb") if descriptor is None else os.fdopen(descriptor, "wb", closefd=False)
+    with stream as file:
         if metadata is not None and sys.platform == "win32":
             # 先验证备份或恢复副本的访问权限，再通过已打开的句柄写入内容。
             copy_dacl(metadata, path)
@@ -241,7 +244,39 @@ def staged_macos_new_rule(path: Path, content: bytes):
 
 
 @contextmanager
+def staged_windows_rule(path: Path, content: bytes, metadata: Optional[Path]):
+    # 临时子目录可能有不同的 DACL，例如 Python 3.13 为其限制了访问范围。
+    # 在目标目录内直接创建候选文件，让文件继承与目标相同的目录权限。
+    descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary = Path(name)
+    identity = None
+    try:
+        try:
+            identity = os.fstat(descriptor)
+            write_candidate(temporary, content, metadata, descriptor=descriptor)
+        finally:
+            os.close(descriptor)
+        if not os.path.samestat(identity, temporary.lstat()):
+            raise ValueError(f"候选文件在写入期间发生变化：{temporary}")
+        yield temporary
+    finally:
+        try:
+            current = temporary.lstat()
+            if identity is not None and os.path.samestat(identity, current):
+                # copystat 可能已把原文件的只读属性复制到候选文件。
+                if not current.st_mode & stat.S_IWRITE:
+                    temporary.chmod(stat.S_IWRITE)
+                temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
 def staged_rule(path: Path, content: bytes, metadata: Optional[Path]):
+    if sys.platform == "win32":
+        with staged_windows_rule(path, content, metadata) as temporary:
+            yield temporary
+        return
     if sys.platform == "darwin" and metadata is None:
         with staged_macos_new_rule(path, content) as temporary:
             yield temporary

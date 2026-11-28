@@ -2,6 +2,8 @@ from contextlib import nullcontext
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,7 +34,7 @@ class WindowsDaclTests(unittest.TestCase):
         self.addCleanup(workspace.cleanup)
         self.workspace = Path(workspace.name).resolve()
 
-    def new_acl(self, owner=None):
+    def new_acl(self, owner=None, *, inheritance=0):
         acl_revision = 2
         acl = ctypes.create_string_buffer(128)
         initialize = _windows_acl._advapi.InitializeAcl
@@ -43,10 +45,10 @@ class WindowsDaclTests(unittest.TestCase):
 
         if owner is not None:
             file_all_access = 0x001F01FF
-            add_owner = _windows_acl._advapi.AddAccessAllowedAce
-            add_owner.argtypes = (ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p)
+            add_owner = _windows_acl._advapi.AddAccessAllowedAceEx
+            add_owner.argtypes = (ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p)
             add_owner.restype = wintypes.BOOL
-            if not add_owner(acl, acl_revision, file_all_access, ctypes.create_string_buffer(owner)):
+            if not add_owner(acl, acl_revision, inheritance, file_all_access, ctypes.create_string_buffer(owner)):
                 raise ctypes.WinError(ctypes.get_last_error())
         return acl
 
@@ -71,6 +73,61 @@ class WindowsDaclTests(unittest.TestCase):
         self.assertEqual(entry.read_bytes(), files[-1].desired)
         self.assertEqual(_windows_acl.read_dacl(backup), expected)
         self.assertEqual(_windows_acl.read_dacl(entry), expected)
+
+    def test_cli_replace_and_restore_preserve_inherited_access_control(self):
+        home = self.workspace / "项目规则"
+        home.mkdir()
+        # 对文件和目录只继承所有者的访问权限，与 Python 3.13 临时目录的默认 DACL 不同。
+        inherit_files_and_directories = 0x03
+        acl = self.new_acl(_windows_acl.read_dacl(home).owner, inheritance=inherit_files_and_directories)
+        _windows_acl._set_dacl(home, ctypes.addressof(acl), _windows_acl._DACL_PROTECTED)
+        (home / "rules").mkdir()
+
+        originals = {
+            home / "AGENTS.md": b"personal instructions\r\n",
+            home / "rules/ai-coding-agent-rules.md": b"personal module\r\n",
+        }
+        expected = {}
+        for path, content in originals.items():
+            path.write_bytes(content)
+            expected[path] = _windows_acl.read_dacl(path)
+            self.assertFalse(expected[path].control & _windows_acl._DACL_PROTECTED)
+
+        files = install_global.plan_install(home)
+        script = Path(install_global.__file__)
+        cli = [sys.executable, "-X", "utf8", "-B", script, "--codex-home", home]
+        result = subprocess.run([*cli, "--replace"], capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        backup, = home.glob("codex-workflows-backup-*")
+        for rule in files:
+            self.assertEqual(rule.path.read_bytes(), rule.desired)
+        for path, content in originals.items():
+            archived = backup / path.relative_to(home)
+            self.assertEqual(archived.read_bytes(), content)
+            self.assertEqual(_windows_acl.read_dacl(archived), expected[path])
+            self.assertEqual(_windows_acl.read_dacl(path), expected[path])
+
+        result = subprocess.run([*cli, "--restore", backup], capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for rule in files:
+            self.assertEqual(rule.path.read_bytes(), originals.get(rule.path, rule.desired))
+        for path, dacl in expected.items():
+            self.assertEqual(_windows_acl.read_dacl(path), dacl)
+
+    def test_failed_replacement_cleans_up_read_only_candidate(self):
+        entry = self.workspace / "AGENTS.md"
+        entry.write_bytes(b"original")
+        entry.chmod(stat.S_IREAD)
+        files = install_global.plan_install(self.workspace)
+        original = files[-1].existing
+
+        with patch.object(install_global, "publish_replacement", side_effect=PermissionError("rename failed")):
+            with self.assertRaisesRegex(PermissionError, "rename failed"):
+                install_global.apply_plan(self.workspace, files, [files[-1]])
+
+        self.assertEqual(install_global.read_existing(entry), original)
+        self.assertFalse(list(self.workspace.glob(".AGENTS.md.*")))
 
     def test_copy_dacl_distinguishes_null_and_empty(self):
         source = self.workspace / "来源.txt"

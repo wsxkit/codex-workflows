@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import errno
 import io
+import os
 from pathlib import Path
 import signal
 import stat
@@ -248,6 +249,7 @@ class RuleScriptsTests(unittest.TestCase):
         files = install_global.plan_install(self.home)
         entry = files[-1].path
         original_open = Path.open
+        original_fdopen = os.fdopen
 
         def open_then_interrupt(path, mode="r", *args, **kwargs):
             is_entry_candidate = path.name == entry.name or path.name.startswith(f".{entry.name}.")
@@ -260,7 +262,16 @@ class RuleScriptsTests(unittest.TestCase):
                     raise KeyboardInterrupt
             return original_open(path, mode, *args, **kwargs)
 
-        with patch.object(Path, "open", open_then_interrupt), self.assertRaises(KeyboardInterrupt):
+        def fdopen_then_interrupt(descriptor, *args, **kwargs):
+            if any(self.home.glob(f".{entry.name}.*")):
+                raise KeyboardInterrupt
+            return original_fdopen(descriptor, *args, **kwargs)
+
+        if sys.platform == "win32":
+            interrupted_open = patch.object(os, "fdopen", fdopen_then_interrupt)
+        else:
+            interrupted_open = patch.object(Path, "open", open_then_interrupt)
+        with interrupted_open, self.assertRaises(KeyboardInterrupt):
             install_global.apply_plan(self.home, files, files)
 
         self.assertTrue(all(not rule.path.exists() for rule in files))
